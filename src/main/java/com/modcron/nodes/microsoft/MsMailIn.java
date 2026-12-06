@@ -20,6 +20,7 @@ import tools.jackson.databind.JsonNode;
 
 @NodeType(
     id = "ms-mail-in",
+    takesOutsideInput = true,
     name = "Microsoft Mail In",
     category = "triggers",
     icon = "mail-opened",
