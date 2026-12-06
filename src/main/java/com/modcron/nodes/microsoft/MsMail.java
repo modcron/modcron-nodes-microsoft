@@ -1,0 +1,642 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.modcron.nodes.microsoft;
+
+import com.modcron.node.Attachment;
+import com.modcron.node.DraftView;
+import com.modcron.node.Field;
+import com.modcron.node.FieldKind;
+import com.modcron.node.Message;
+import com.modcron.node.NodeError;
+import com.modcron.node.NodeHost;
+import com.modcron.node.NodeType;
+import com.modcron.node.Outputs;
+import com.modcron.node.Problem;
+import com.modcron.node.ProcessNode;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
+@NodeType(
+    id = "ms-mail",
+    name = "Microsoft Mail",
+    category = "microsoft-365",
+    icon = "mail",
+    simulateSafe = false,
+    description =
+        "Works with Outlook mail through Microsoft Graph, one operation at a time: list and search"
+            + " messages, get one, send, reply, reply to all, forward, create a draft and send it,"
+            + " update (read flag, categories, importance, flag), move, copy, delete, list and get"
+            + " attachments, add an attachment, and list and create mail folders. Text fields may"
+            + " use {{path}}; ids come from a path, so the node chains after Microsoft Mail In or"
+            + " another Mail node (the message id defaults to {{payload.id}}). The result is"
+            + " written to the result path: the Graph resource for one item, {items, count} for a"
+            + " list, and {ok: true} for an operation that gives nothing back. 'get attachment'"
+            + " also adds the file to the message as an attachment. Anything Graph rejects (not"
+            + " found, no access, bad request, throttling that does not clear after the retries)"
+            + " goes to the error output with the status, Graph's error code and its message, and"
+            + " so do a missing id or address, an attachment the message does not have and an"
+            + " attachment over 3 MB (Graph's limit for this call). Throttled calls (429) are"
+            + " repeated after the time Graph asks for; after 502, 503 or 504 only reads, deletes"
+            + " and PUTs are repeated, never a send, create or change, which may have gone through."
+            + " The operation really happens even in a preview, so this node is not safe to"
+            + " simulate.")
+public class MsMail implements ProcessNode<MsMail.Config> {
+
+  static final List<String> OPERATIONS =
+      List.of(
+          "list",
+          "search",
+          "get",
+          "send",
+          "reply",
+          "reply-all",
+          "forward",
+          "create-draft",
+          "send-draft",
+          "update",
+          "move",
+          "copy",
+          "delete",
+          "list-attachments",
+          "get-attachment",
+          "add-attachment",
+          "list-folders",
+          "create-folder");
+
+  public record Config(
+      @Field(
+              label = "Service",
+              kind = FieldKind.SERVICE,
+              serviceType = "microsoft-365",
+              required = true,
+              help = Help.SERVICE)
+          String service,
+      @Field(
+              label = "Operation",
+              kind = FieldKind.SELECT,
+              required = true,
+              options = {
+                "list",
+                "search",
+                "get",
+                "send",
+                "reply",
+                "reply-all",
+                "forward",
+                "create-draft",
+                "send-draft",
+                "update",
+                "move",
+                "copy",
+                "delete",
+                "list-attachments",
+                "get-attachment",
+                "add-attachment",
+                "list-folders",
+                "create-folder"
+              },
+              defaultValue = "\"list\"",
+              help = "What to do. The fields below say which operations use them.")
+          String operation,
+      @Field(
+              label = "Mailbox",
+              kind = FieldKind.TEXT,
+              defaultValue = "\"me\"",
+              templates = true,
+              help =
+                  "Whose mailbox: me (the signed-in user), or a user id or address for a shared or"
+                      + " delegated mailbox the account may use. May use {{path}}.")
+          String mailbox,
+      @Field(
+              label = "Message id",
+              kind = FieldKind.TEXT,
+              defaultValue = "\"{{payload.id}}\"",
+              showWhen =
+                  "operation=get|reply|reply-all|forward|send-draft|update|move|copy|delete|list-attachments|get-attachment|add-attachment",
+              templates = true,
+              help =
+                  "The message to work on. May use {{path}}. Used by get, reply, reply-all,"
+                      + " forward, send-draft, update, move, copy, delete, list-attachments,"
+                      + " get-attachment and add-attachment.")
+          String messageId,
+      @Field(
+              label = "Folder",
+              kind = FieldKind.TEXT,
+              defaultValue = "\"inbox\"",
+              showWhen = "operation=list|create-draft|list-folders|create-folder",
+              templates = true,
+              help =
+                  "A mail folder: inbox, drafts, sentitems, deleteditems, archive, junkemail, or a"
+                      + " folder id. May use {{path}}. Used by list, create-draft (where the draft"
+                      + " is kept) and as the parent of list-folders and create-folder (leave"
+                      + " empty there for the top level).")
+          String folder,
+      @Field(
+              label = "Destination folder",
+              kind = FieldKind.TEXT,
+              showWhen = "operation=move|copy",
+              templates = true,
+              help =
+                  "Where move and copy put the message: a folder name such as archive, or a folder"
+                      + " id. May use {{path}}.")
+          String destinationFolder,
+      @Field(
+              label = "Search",
+              kind = FieldKind.TEXT,
+              showWhen = "operation=search",
+              templates = true,
+              help =
+                  "Text to search for in all mail (search). Graph's search syntax works, for"
+                      + " example from:anna or subject:invoice. May use {{path}}.")
+          String search,
+      @Field(
+              label = "Filter",
+              kind = FieldKind.TEXT,
+              showWhen = "operation=list",
+              templates = true,
+              help =
+                  "An OData filter for list, for example isRead eq false or receivedDateTime ge"
+                      + " 2026-12-01T00:00:00Z. May use {{path}}.")
+          String filter,
+      @Field(
+              label = "Most items",
+              kind = FieldKind.NUMBER,
+              defaultValue = "25",
+              showWhen = "operation=list|search|list-attachments|list-folders",
+              help = "The most items list, search, list-attachments and list-folders return.")
+          Integer top,
+      @Field(
+              label = "To",
+              kind = FieldKind.LIST,
+              showWhen = "operation=send|forward|create-draft",
+              templates = true,
+              help = "Recipient addresses (send, forward, create-draft). Each may use {{path}}.")
+          List<String> to,
+      @Field(
+              label = "Cc",
+              kind = FieldKind.LIST,
+              showWhen = "operation=send|create-draft",
+              templates = true,
+              help = "Addresses to copy (send, create-draft). Each may use {{path}}.")
+          List<String> cc,
+      @Field(
+              label = "Bcc",
+              kind = FieldKind.LIST,
+              showWhen = "operation=send|create-draft",
+              templates = true,
+              help = "Addresses to copy in secret (send, create-draft). Each may use {{path}}.")
+          List<String> bcc,
+      @Field(
+              label = "Subject",
+              kind = FieldKind.TEXT,
+              showWhen = "operation=send|create-draft",
+              templates = true,
+              help =
+                  "The subject (send, create-draft; update leaves it as it is). May use {{path}}.")
+          String subject,
+      @Field(
+              label = "Body",
+              kind = FieldKind.MULTILINE,
+              showWhen = "operation=send|create-draft|reply|reply-all|forward",
+              templates = true,
+              help =
+                  "The text of the mail (send, create-draft), or the comment above the quoted"
+                      + " message (reply, reply-all, forward). May use {{path}}.")
+          String body,
+      @Field(
+              label = "Body type",
+              kind = FieldKind.SELECT,
+              options = {"text", "html"},
+              defaultValue = "\"text\"",
+              showWhen = "operation=send|create-draft",
+              help = "Whether the body is plain text or HTML (send and create-draft).")
+          String bodyType,
+      @Field(
+              label = "Save to sent items",
+              kind = FieldKind.BOOLEAN,
+              defaultValue = "true",
+              showWhen = "operation=send",
+              help = "send: keep a copy in Sent Items.")
+          Boolean saveToSentItems,
+      @Field(
+              label = "Attach",
+              kind = FieldKind.LIST,
+              showWhen = "operation=send|create-draft|add-attachment",
+              help =
+                  "Names of attachments of the incoming message to attach (send, create-draft,"
+                      + " add-attachment). Leave empty for none; for add-attachment empty means"
+                      + " all of them.")
+          List<String> attach,
+      @Field(
+              label = "Attachment id",
+              kind = FieldKind.TEXT,
+              showWhen = "operation=get-attachment",
+              templates = true,
+              help =
+                  "The attachment to get (get-attachment). May use {{path}}. Leave empty to get all"
+                      + " of the message's attachments.")
+          String attachmentId,
+      @Field(
+              label = "Read",
+              kind = FieldKind.SELECT,
+              options = {"unchanged", "read", "unread"},
+              defaultValue = "\"unchanged\"",
+              showWhen = "operation=update",
+              help = "update: mark the message read or unread.")
+          String read,
+      @Field(
+              label = "Categories",
+              kind = FieldKind.LIST,
+              showWhen = "operation=update",
+              templates = true,
+              help =
+                  "update: replace the message's categories with these. Leave empty to keep them."
+                      + " Each may use {{path}}.")
+          List<String> categories,
+      @Field(
+              label = "Importance",
+              kind = FieldKind.SELECT,
+              options = {"unchanged", "low", "normal", "high"},
+              defaultValue = "\"unchanged\"",
+              showWhen = "operation=send|create-draft|update",
+              help = "update, send, create-draft: the importance.")
+          String importance,
+      @Field(
+              label = "Flag",
+              kind = FieldKind.SELECT,
+              options = {"unchanged", "notFlagged", "flagged", "complete"},
+              defaultValue = "\"unchanged\"",
+              showWhen = "operation=update",
+              help = "update: the follow-up flag.")
+          String flag,
+      @Field(
+              label = "Folder name",
+              kind = FieldKind.TEXT,
+              showWhen = "operation=create-folder",
+              templates = true,
+              help = "create-folder: the name of the new folder. May use {{path}}.")
+          String folderName,
+      @Field(
+              label = "Extra fields (JSON)",
+              kind = FieldKind.MULTILINE,
+              showWhen = "operation=send|create-draft|update|create-folder",
+              templates = true,
+              help =
+                  "Optional. A JSON object merged into the message (send, create-draft, update) or"
+                      + " the folder (create-folder) that is sent to Graph, for anything this node"
+                      + " has no field for, for example {\"replyTo\": [...]}. May use {{path}}.")
+          String extra,
+      @Field(
+              label = "Result path",
+              kind = FieldKind.PATH,
+              defaultValue = "\"payload\"",
+              help = "Where the result is written. Must be under payload, or the payload itself.")
+          String resultPath) {}
+
+  /** What an operation gave: JSON for the result path, and perhaps a changed message. */
+  private record Done(JsonNode json, Message message) {}
+
+  @Override
+  public Outputs onMessage(Message in, NodeHost<Config> host) throws NodeError {
+    Config c = host.config();
+    String op = c.operation() == null ? "list" : c.operation();
+    if (!OPERATIONS.contains(op)) {
+      throw new NodeError("Unknown operation: " + op);
+    }
+    GraphClient g = GraphClients.of(host, c.service());
+    Done done;
+    try {
+      done = run(op, c, in, g);
+    } catch (GraphException e) {
+      throw Support.fail(e);
+    }
+    Message out = done.message() == null ? in : done.message();
+    return Outputs.to("out", Support.write(out, c.resultPath(), done.json()));
+  }
+
+  private Done run(String op, Config c, Message in, GraphClient g)
+      throws GraphException, NodeError {
+    String u = Support.user(c.mailbox(), in);
+    int top = Support.top(c.top(), 25);
+    switch (op) {
+      case "list" -> {
+        String folder = folderId(c.folder(), in, "inbox");
+        List<JsonNode> items =
+            g.list(
+                u + "/mailFolders/" + Support.enc(folder) + "/messages",
+                Support.query(
+                    "$top", String.valueOf(Math.min(top, 50)),
+                    "$orderby", Support.blank(c.filter()) ? "receivedDateTime desc" : null,
+                    "$filter", Support.text(c.filter(), in)),
+                top);
+        return new Done(Support.items(items), null);
+      }
+      case "search" -> {
+        String text = Support.required(c.search(), in, "search text");
+        List<JsonNode> items =
+            g.list(
+                u + "/messages",
+                Support.query(
+                    "$top",
+                    String.valueOf(Math.min(top, 50)),
+                    "$search",
+                    "\"" + text.replace("\"", "") + "\""),
+                top);
+        return new Done(Support.items(items), null);
+      }
+      case "get" -> {
+        return new Done(g.get(u + "/messages/" + id(c, in), null), null);
+      }
+      case "send" -> {
+        ObjectNode message = message(c, in, true);
+        ObjectNode body = GraphClient.object();
+        body.set("message", message);
+        body.put("saveToSentItems", !Boolean.FALSE.equals(c.saveToSentItems()));
+        g.post(u + "/sendMail", body);
+        return new Done(Support.ok(), null);
+      }
+      case "create-draft" -> {
+        String folder = Support.text(c.folder(), in);
+        String path =
+            Support.blank(folder) || folder.equals("inbox")
+                ? u + "/messages"
+                : u + "/mailFolders/" + Support.enc(folder) + "/messages";
+        return new Done(g.post(path, message(c, in, true)), null);
+      }
+      case "send-draft" -> {
+        g.post(u + "/messages/" + id(c, in) + "/send", null);
+        return new Done(Support.ok(), null);
+      }
+      case "reply", "reply-all" -> {
+        ObjectNode body = GraphClient.object();
+        body.put("comment", Support.text(c.body(), in));
+        g.post(u + "/messages/" + id(c, in) + (op.equals("reply") ? "/reply" : "/replyAll"), body);
+        return new Done(Support.ok(), null);
+      }
+      case "forward" -> {
+        ArrayNode to = Support.recipients(c.to(), in);
+        if (to.isEmpty()) {
+          throw new NodeError("There is no address to forward to");
+        }
+        ObjectNode body = GraphClient.object();
+        body.put("comment", Support.text(c.body(), in));
+        body.set("toRecipients", to);
+        g.post(u + "/messages/" + id(c, in) + "/forward", body);
+        return new Done(Support.ok(), null);
+      }
+      case "update" -> {
+        ObjectNode body = GraphClient.object();
+        if ("read".equals(c.read())) {
+          body.put("isRead", true);
+        } else if ("unread".equals(c.read())) {
+          body.put("isRead", false);
+        }
+        if (c.categories() != null && !c.categories().isEmpty()) {
+          ArrayNode cats = body.putArray("categories");
+          for (String cat : c.categories()) {
+            String t = Support.text(cat, in);
+            if (!t.isEmpty()) {
+              cats.add(t);
+            }
+          }
+        }
+        if (!Support.blank(c.importance()) && !c.importance().equals("unchanged")) {
+          body.put("importance", c.importance());
+        }
+        if (!Support.blank(c.flag()) && !c.flag().equals("unchanged")) {
+          body.putObject("flag").put("flagStatus", c.flag());
+        }
+        Support.merge(body, Support.jsonObject(c.extra(), in, "Extra fields"));
+        if (body.isEmpty()) {
+          throw new NodeError("There is nothing to update");
+        }
+        return new Done(g.patch(u + "/messages/" + id(c, in), body), null);
+      }
+      case "move", "copy" -> {
+        String dest = Support.required(c.destinationFolder(), in, "destination folder");
+        ObjectNode body = GraphClient.object();
+        body.put("destinationId", dest);
+        return new Done(
+            g.post(u + "/messages/" + id(c, in) + (op.equals("move") ? "/move" : "/copy"), body),
+            null);
+      }
+      case "delete" -> {
+        g.delete(u + "/messages/" + id(c, in));
+        return new Done(Support.ok(), null);
+      }
+      case "list-attachments" -> {
+        List<JsonNode> items =
+            g.list(
+                u + "/messages/" + id(c, in) + "/attachments",
+                Support.query("$select", "id,name,contentType,size,isInline"),
+                top);
+        return new Done(Support.items(items), null);
+      }
+      case "get-attachment" -> {
+        String messagePath = u + "/messages/" + id(c, in);
+        String attachmentId = Support.text(c.attachmentId(), in);
+        List<JsonNode> wanted = new ArrayList<>();
+        if (attachmentId.isEmpty()) {
+          for (JsonNode a :
+              g.list(messagePath + "/attachments", Support.query("$select", "id"), 1000)) {
+            wanted.add(
+                g.get(messagePath + "/attachments/" + Support.enc(a.path("id").asString()), null));
+          }
+        } else {
+          wanted.add(g.get(messagePath + "/attachments/" + Support.enc(attachmentId), null));
+        }
+        Message out = in;
+        ArrayNode meta = GraphClient.JSON.createArrayNode();
+        for (JsonNode a : wanted) {
+          if (!a.path("contentBytes").isString()) {
+            continue; // an item or reference attachment has no bytes
+          }
+          byte[] bytes = Base64.getDecoder().decode(a.path("contentBytes").asString());
+          String name = a.path("name").asString("attachment");
+          out =
+              out.withAttachment(
+                  name, a.path("contentType").asString("application/octet-stream"), bytes);
+          ObjectNode m = GraphClient.object();
+          m.put("id", a.path("id").asString());
+          m.put("name", name);
+          m.put("contentType", a.path("contentType").asString());
+          m.put("size", bytes.length);
+          meta.add(m);
+        }
+        ObjectNode result = GraphClient.object();
+        result.set("attachments", meta);
+        result.put("count", meta.size());
+        return new Done(result, out);
+      }
+      case "add-attachment" -> {
+        String path = u + "/messages/" + id(c, in) + "/attachments";
+        ArrayNode added = GraphClient.JSON.createArrayNode();
+        ArrayNode all = attachments(c, in, true);
+        if (all.isEmpty()) {
+          throw new NodeError("There is no attachment to add");
+        }
+        for (JsonNode a : all) {
+          added.add(g.post(path, a));
+        }
+        ObjectNode result = GraphClient.object();
+        result.set("attachments", added);
+        result.put("count", added.size());
+        return new Done(result, null);
+      }
+      case "list-folders" -> {
+        String parent = Support.text(c.folder(), in);
+        String path =
+            Support.blank(parent)
+                ? u + "/mailFolders"
+                : u + "/mailFolders/" + Support.enc(parent) + "/childFolders";
+        return new Done(
+            Support.items(
+                g.list(path, Support.query("$top", String.valueOf(Math.min(top, 100))), top)),
+            null);
+      }
+      case "create-folder" -> {
+        String name = Support.required(c.folderName(), in, "folder name");
+        String parent = Support.text(c.folder(), in);
+        String path =
+            Support.blank(parent)
+                ? u + "/mailFolders"
+                : u + "/mailFolders/" + Support.enc(parent) + "/childFolders";
+        ObjectNode body = GraphClient.object();
+        body.put("displayName", name);
+        Support.merge(body, Support.jsonObject(c.extra(), in, "Extra fields"));
+        return new Done(g.post(path, body), null);
+      }
+      default -> throw new NodeError("Unknown operation: " + op);
+    }
+  }
+
+  private static String id(Config c, Message in) throws NodeError {
+    return Support.enc(Support.required(c.messageId(), in, "message id"));
+  }
+
+  private static String folderId(String folder, Message in, String fallback) throws NodeError {
+    String f = Support.text(folder, in);
+    return f.isEmpty() ? fallback : f;
+  }
+
+  /** The Graph message object for send and create-draft. */
+  private static ObjectNode message(Config c, Message in, boolean withAttachments)
+      throws NodeError {
+    ObjectNode m = GraphClient.object();
+    m.put("subject", Support.text(c.subject(), in));
+    ObjectNode body = m.putObject("body");
+    body.put("contentType", "html".equals(c.bodyType()) ? "html" : "text");
+    body.put("content", Support.render(c.body(), in));
+    ArrayNode to = Support.recipients(c.to(), in);
+    if (to.isEmpty() && c.operation() != null && c.operation().equals("send")) {
+      throw new NodeError("There is no address to send to");
+    }
+    m.set("toRecipients", to);
+    m.set("ccRecipients", Support.recipients(c.cc(), in));
+    m.set("bccRecipients", Support.recipients(c.bcc(), in));
+    if (!Support.blank(c.importance()) && !c.importance().equals("unchanged")) {
+      m.put("importance", c.importance());
+    }
+    if (withAttachments) {
+      ArrayNode attachments = attachments(c, in, false);
+      if (!attachments.isEmpty()) {
+        m.set("attachments", attachments);
+      }
+    }
+    return Support.merge(m, Support.jsonObject(c.extra(), in, "Extra fields"));
+  }
+
+  /** Graph file attachments built from the incoming message's attachments. */
+  private static ArrayNode attachments(Config c, Message in, boolean allIfNoneNamed)
+      throws NodeError {
+    ArrayNode out = GraphClient.JSON.createArrayNode();
+    List<String> names = new ArrayList<>();
+    if (c.attach() != null) {
+      for (String n : c.attach()) {
+        String t = Support.text(n, in);
+        if (!t.isEmpty()) {
+          names.add(t);
+        }
+      }
+    }
+    if (names.isEmpty() && allIfNoneNamed) {
+      names.addAll(in.attachments().keySet());
+    }
+    for (String name : names) {
+      Attachment a = in.attachments().get(name);
+      if (a == null) {
+        throw new NodeError("The message has no attachment named " + name);
+      }
+      if (a.size() > 3 * 1024 * 1024) {
+        throw new NodeError(
+            "The attachment " + name + " is over 3 MB, which Graph does not take here");
+      }
+      ObjectNode f = out.addObject();
+      f.put("@odata.type", "#microsoft.graph.fileAttachment");
+      f.put("name", name);
+      f.put("contentType", a.contentType() == null ? "application/octet-stream" : a.contentType());
+      f.put("contentBytes", Support.base64(a.bytesDoNotModify()));
+    }
+    return out;
+  }
+
+  @Override
+  public List<Problem> validate(Config c, DraftView draft) {
+    List<Problem> problems = new ArrayList<>();
+    Support.checkService(c.service(), draft, problems);
+    String op = c.operation();
+    if (Support.blank(op) || !OPERATIONS.contains(op)) {
+      problems.add(Problem.error("operation", "Choose an operation."));
+      return problems;
+    }
+    for (String t :
+        new String[] {
+          c.mailbox(),
+          c.messageId(),
+          c.folder(),
+          c.destinationFolder(),
+          c.search(),
+          c.filter(),
+          c.subject(),
+          c.body(),
+          c.attachmentId(),
+          c.folderName(),
+          c.extra()
+        }) {
+      Support.checkTemplate("fields", t, problems);
+    }
+    if (op.equals("search") && Support.blank(c.search())) {
+      problems.add(Problem.error("search", "Search needs the text to search for."));
+    }
+    if (List.of("move", "copy").contains(op) && Support.blank(c.destinationFolder())) {
+      problems.add(
+          Problem.error("destinationFolder", "This operation needs a destination folder."));
+    }
+    if (op.equals("send") && (c.to() == null || c.to().isEmpty())) {
+      problems.add(Problem.error("to", "Send needs at least one address."));
+    }
+    if (op.equals("forward") && (c.to() == null || c.to().isEmpty())) {
+      problems.add(Problem.error("to", "Forward needs at least one address."));
+    }
+    if (op.equals("create-folder") && Support.blank(c.folderName())) {
+      problems.add(Problem.error("folderName", "Create-folder needs a name."));
+    }
+    if (c.top() != null && c.top() < 1) {
+      problems.add(Problem.error("top", "Most items is at least 1."));
+    }
+    if (c.extra() != null && !c.extra().isBlank() && !c.extra().contains("{{")) {
+      try {
+        if (!GraphClient.JSON.readTree(c.extra()).isObject()) {
+          problems.add(Problem.error("extra", "Extra fields must be a JSON object."));
+        }
+      } catch (RuntimeException e) {
+        problems.add(Problem.error("extra", "Extra fields are not valid JSON."));
+      }
+    }
+    Support.checkResultPath(c.resultPath(), problems);
+    return problems;
+  }
+}

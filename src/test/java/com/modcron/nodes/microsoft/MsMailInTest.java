@@ -1,0 +1,1335 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.modcron.nodes.microsoft;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.modcron.node.Message;
+import com.modcron.node.ScheduledRun;
+import com.modcron.nodes.microsoft.FakeGraph.Reply;
+import java.time.Instant;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+class MsMailInTest {
+  FakeGraph graph;
+
+  /** What host.now() reads for the hosts {@link #started} makes; a test may replace it. */
+  java.time.Clock clock = java.time.Clock.systemUTC();
+
+  @BeforeEach
+  void start() throws Exception {
+    graph = new FakeGraph();
+    GraphClients.base = graph.base();
+    GraphClients.sleeper = millis -> {};
+    DeltaPoller.immediate = false;
+  }
+
+  @AfterEach
+  void stop() {
+    graph.close();
+    GraphClients.base = GraphClient.DEFAULT_BASE;
+    GraphClients.sleeper = null;
+    DeltaPoller.immediate = true;
+  }
+
+  static MsMailIn.Config config(String firstRun, boolean deletions) {
+    return new MsMailIn.Config("conn", "me", "inbox", 60, firstRun, deletions, null);
+  }
+
+  TestHost<MsMailIn.Config> started(MsMailIn node, MsMailIn.Config c) {
+    var h = new TestHost<>(c);
+    h.clock = clock;
+    h.secrets.put("conn", "tok");
+    h.recordFailures = true;
+    node.start(h);
+    return h;
+  }
+
+  static void tick(TestHost<?> h) {
+    h.tick.accept(new ScheduledRun(Instant.now(), Instant.now()));
+  }
+
+  List<String> ids(TestHost<?> h) {
+    return h.emitted.stream().map(e -> ((Message) e[1]).payload().path("id").asString()).toList();
+  }
+
+  String delta(String suffix) {
+    return graph.base() + "/me/mailFolders/inbox/messages/delta?" + suffix;
+  }
+
+  @Test
+  void fromNowSendsNothingForExistingMailThenOnlyChanges() throws Exception {
+    // The first round: two pages, the second ends in a delta link. All of it is existing mail.
+    graph.on(
+        "GET",
+        "/me/mailFolders/inbox/messages/delta",
+        s ->
+            s.params().containsKey("$skiptoken")
+                ? Reply.ok(
+                    "{\"value\":[{\"id\":\"old2\"}],\"@odata.deltaLink\":\""
+                        + delta("$deltatoken=d1")
+                        + "\"}")
+                : s.params().containsKey("$deltatoken")
+                    ? Reply.ok(
+                        "{\"value\":[{\"id\":\"new1\",\"subject\":\"Hello\"},{\"id\":\"gone1\",\"@removed\":{\"reason\":\"deleted\"}}],"
+                            + "\"@odata.deltaLink\":\""
+                            + delta("$deltatoken=d2")
+                            + "\"}")
+                    : Reply.ok(
+                        "{\"value\":[{\"id\":\"old1\"}],\"@odata.nextLink\":\""
+                            + delta("$skiptoken=p2")
+                            + "\"}"));
+    var node = new MsMailIn();
+    var h = started(node, config("from-now", false));
+    assertThat(h.every.toSeconds()).isEqualTo(60);
+    tick(h);
+    assertThat(h.emitted).isEmpty();
+
+    tick(h);
+    assertThat(ids(h)).containsExactly("new1"); // the deletion is not emitted by default
+    assertThat(graph.requests("GET", "/me/mailFolders/inbox/messages/delta")).hasSize(3);
+    assertThat(graph.seen.getFirst().headers().get("prefer")).isEqualTo("odata.maxpagesize=50");
+  }
+
+  @Test
+  void emitExistingSendsEverythingAndDeletionsCanBeAskedFor() throws Exception {
+    graph.on(
+        "GET",
+        "/me/mailFolders/inbox/messages/delta",
+        s ->
+            s.params().containsKey("$deltatoken")
+                ? Reply.ok(
+                    "{\"value\":[{\"id\":\"gone\",\"@removed\":{\"reason\":\"deleted\"}}],\"@odata.deltaLink\":\""
+                        + delta("$deltatoken=d2")
+                        + "\"}")
+                : Reply.ok(
+                    "{\"value\":[{\"id\":\"a\"},{\"id\":\"b\"}],\"@odata.deltaLink\":\""
+                        + delta("$deltatoken=d1")
+                        + "\"}"));
+    var h = started(new MsMailIn(), config("emit-existing", true));
+    tick(h);
+    assertThat(ids(h)).containsExactly("a", "b");
+    assertThat(graph.seen.getFirst().params()).doesNotContainKey("$filter"); // the whole folder
+    tick(h);
+    assertThat(ids(h)).containsExactly("a", "b", "gone");
+    Message deleted = (Message) h.emitted.get(2)[1];
+    assertThat(deleted.tags()).containsExactly("deleted");
+    assertThat(deleted.payload().has("@removed")).isTrue();
+  }
+
+  @Test
+  void theSavedPlaceSurvivesARestart() throws Exception {
+    var rounds = new AtomicInteger();
+    graph.on(
+        "GET",
+        "/me/mailFolders/inbox/messages/delta",
+        s ->
+            s.params().containsKey("$deltatoken")
+                ? Reply.ok(
+                    "{\"value\":[{\"id\":\"later\"}],\"@odata.deltaLink\":\""
+                        + delta("$deltatoken=d2")
+                        + "\"}")
+                : Reply.ok(
+                    "{\"value\":[{\"id\":\"first\"}],\"@odata.deltaLink\":\""
+                        + delta("$deltatoken=d1")
+                        + "\"}"));
+    var node = new MsMailIn();
+    var h = started(node, config("emit-existing", false));
+    tick(h);
+    assertThat(ids(h)).containsExactly("first");
+    node.stop(h);
+
+    // A new instance, the same node context: it carries on from the delta link, not from the start.
+    var again = new MsMailIn();
+    again.start(h);
+    tick(h);
+    assertThat(ids(h)).containsExactly("first", "later");
+    assertThat(rounds.get()).isZero();
+  }
+
+  @Test
+  void aChangedSettingDiscardsTheSavedPlace() throws Exception {
+    graph.on(
+        "GET",
+        "/me/mailFolders/inbox/messages/delta",
+        Reply.ok(
+            "{\"value\":[{\"id\":\"x\"}],\"@odata.deltaLink\":\""
+                + delta("$deltatoken=d1")
+                + "\"}"));
+    graph.on(
+        "GET",
+        "/me/mailFolders/archive/messages/delta",
+        Reply.ok(
+            "{\"value\":[{\"id\":\"y\"}],\"@odata.deltaLink\":\""
+                + graph.base()
+                + "/me/mailFolders/archive/messages/delta?$deltatoken=z\"}"));
+    var h = started(new MsMailIn(), config("emit-existing", false));
+    tick(h);
+    var other = new MsMailIn.Config("conn", "me", "archive", 60, "emit-existing", false, null);
+    var h2 = new TestHost<>(other);
+    h2.secrets.putAll(h.secrets);
+    h2.contexts.putAll(h.contexts);
+    new MsMailIn().start(h2);
+    tick(h2);
+    assertThat(ids(h2)).containsExactly("y");
+  }
+
+  @Test
+  void anExpiredPlaceStartsAgainAsAFirstRun() throws Exception {
+    var gone = new AtomicInteger();
+    graph.on(
+        "GET",
+        "/me/mailFolders/inbox/messages/delta",
+        s -> {
+          if (s.params().containsKey("$deltatoken")) {
+            gone.incrementAndGet();
+            return Reply.error(410, "syncStateNotFound", "The sync state is too old.");
+          }
+          return Reply.ok(
+              "{\"value\":[{\"id\":\"all\"}],\"@odata.deltaLink\":\""
+                  + delta("$deltatoken=fresh")
+                  + "\"}");
+        });
+    var again = started(new MsMailIn(), config("emit-existing", false));
+    tick(again); // first run: all; saves $deltatoken=fresh
+    tick(again); // fresh is "expired": starts again, as a first run
+    assertThat(gone.get()).isEqualTo(1);
+    assertThat(ids(again)).containsExactly("all", "all");
+    assertThat(again.logLines).anyMatch(l -> l.contains("410 Gone"));
+    assertThat(again.logLines.stream().filter(l -> l.equals("info: first run: emitting existing")))
+        .hasSize(2);
+    assertThat(again.failures).isEmpty();
+  }
+
+  @Test
+  void throttlingIsWaitedOut() throws Exception {
+    var calls = new AtomicInteger();
+    graph.on(
+        "GET",
+        "/me/mailFolders/inbox/messages/delta",
+        s ->
+            calls.incrementAndGet() == 1
+                ? new Reply(
+                    429,
+                    "{\"error\":{\"code\":\"TooManyRequests\",\"message\":\"slow\"}}".getBytes(),
+                    java.util.Map.of("Retry-After", "3"))
+                : Reply.ok(
+                    "{\"value\":[{\"id\":\"a\"}],\"@odata.deltaLink\":\""
+                        + delta("$deltatoken=d1")
+                        + "\"}"));
+    var waits = new java.util.ArrayList<Long>();
+    GraphClients.sleeper = waits::add;
+    var h = started(new MsMailIn(), config("emit-existing", false));
+    tick(h);
+    assertThat(waits).containsExactly(3000L);
+    assertThat(h.logLines)
+        .anyMatch(l -> l.startsWith("info: ") && l.contains("429") && l.contains("3 s"));
+    assertThat(ids(h)).containsExactly("a");
+  }
+
+  @Test
+  void errorsThatWillNotGoAwayFailTheTriggerOthersAreLoggedAndRetried() throws Exception {
+    graph.on("GET", "/me/mailFolders/inbox/messages/delta", Reply.error(400, "boom", "oops"));
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h);
+    assertThat(h.failures).isEmpty();
+    assertThat(h.logLines).anyMatch(l -> l.contains("400") && l.contains("Trying again"));
+
+    var notSignedIn = new TestHost<>(config("from-now", false)); // no token secret
+    notSignedIn.recordFailures = true;
+    new MsMailIn().start(notSignedIn);
+    tick(notSignedIn);
+    assertThat(notSignedIn.failures).isEmpty();
+    assertThat(notSignedIn.logLines).anyMatch(l -> l.contains("No access token"));
+
+    var forbidden = new FakeGraph();
+    forbidden.on(
+        "GET",
+        "/me/mailFolders/inbox/messages/delta",
+        Reply.error(403, "ErrorAccessDenied", "Access is denied."));
+    GraphClients.base = forbidden.base();
+    var f = started(new MsMailIn(), config("from-now", false));
+    String refused =
+        "Graph refused access (Graph answered 403 ErrorAccessDenied: Access is denied.): the"
+            + " service 'conn' may need signing in again, or the signed-in account has no"
+            + " rights to this mailbox, calendar, folder or list";
+    // A 403 raises the alarm at once and fails the trigger only on the 5th poll in a row.
+    for (int i = 1; i < DeltaPoller.MAX_FAILURES_IN_A_ROW; i++) {
+      tick(f);
+      assertThat(f.failures).as("poll " + i).isEmpty();
+      assertThat(f.alarm).isEqualTo(refused);
+    }
+    tick(f);
+    assertThat(f.failures).hasSize(1);
+    assertThat(f.failures.getFirst().getMessage())
+        .startsWith("Failed 5 polls in a row: " + refused);
+    assertThat(f.registrationClosed).isTrue();
+    forbidden.close();
+  }
+
+  @Test
+  void aDisabledTriggerLosesNothing() throws Exception {
+    graph.on(
+        "GET",
+        "/me/mailFolders/inbox/messages/delta",
+        Reply.ok(
+            "{\"value\":[{\"id\":\"a\"},{\"id\":\"b\"}],\"@odata.deltaLink\":\""
+                + delta("$deltatoken=d1")
+                + "\"}"));
+    var h = started(new MsMailIn(), config("emit-existing", false));
+    h.disabled = true;
+    tick(h);
+    assertThat(h.emitted).isEmpty();
+    h.disabled = false;
+    tick(h);
+    assertThat(ids(h)).containsExactly("a", "b");
+  }
+
+  @Test
+  void itPollsAtOnceWhenItStarts() throws Exception {
+    DeltaPoller.immediate = true;
+    graph.on(
+        "GET",
+        "/me/mailFolders/inbox/messages/delta",
+        Reply.ok(
+            "{\"value\":[{\"id\":\"a\"}],\"@odata.deltaLink\":\""
+                + delta("$deltatoken=d1")
+                + "\"}"));
+    var h = started(new MsMailIn(), config("emit-existing", false));
+    long end = System.currentTimeMillis() + 5000;
+    while (h.emitted.isEmpty() && System.currentTimeMillis() < end) {
+      Thread.sleep(20);
+    }
+    assertThat(ids(h)).containsExactly("a");
+  }
+
+  @Test
+  void theIntervalHasAMinimumOfFiveSeconds() {
+    var c = new MsMailIn.Config("conn", "me", "inbox", 1, null, null, null);
+    var h = started(new MsMailIn(), c);
+    assertThat(h.every.toSeconds()).isEqualTo(5);
+    var problems = new MsMailIn().validate(c, TestHost.draft(false, false, java.util.Set.of()));
+    assertThat(problems).hasSize(1);
+    assertThat(
+            new MsMailIn()
+                .validate(
+                    config("from-now", false), TestHost.draft(false, false, java.util.Set.of())))
+        .isEmpty();
+  }
+
+  @Test
+  void aSharedMailboxAndFieldsAreUsed() throws Exception {
+    graph.on(
+        "GET",
+        "/users/box%40x\\.com/mailFolders/archive/messages/delta",
+        Reply.ok(
+            "{\"value\":[],\"@odata.deltaLink\":\""
+                + graph.base()
+                + "/users/box%40x.com/mailFolders/archive/messages/delta?$deltatoken=1\"}"));
+    var c = new MsMailIn.Config("conn", "box@x.com", "archive", 60, null, null, "id,subject");
+    var h = started(new MsMailIn(), c);
+    tick(h);
+    assertThat(graph.seen.getFirst().params()).containsEntry("$select", "id,subject");
+  }
+
+  // ------------------------------------------------------------ first run: the filter
+
+  /** A clock that the test moves. */
+  static final class TestClock extends java.time.Clock {
+    volatile Instant now;
+
+    TestClock(String iso) {
+      now = Instant.parse(iso);
+    }
+
+    public java.time.ZoneId getZone() {
+      return java.time.ZoneOffset.UTC;
+    }
+
+    public java.time.Clock withZone(java.time.ZoneId zone) {
+      return this;
+    }
+
+    public Instant instant() {
+      return now;
+    }
+  }
+
+  static MsMailIn.Config lookBack(Double hours) {
+    return new MsMailIn.Config("conn", "me", "inbox", 60, "look-back", false, null, hours);
+  }
+
+  static final String DELTA = "/me/mailFolders/inbox/messages/delta";
+
+  /** Mail at the given times; answers the $filter receivedDateTime ge X like Graph does. */
+  void mailbox(String... idsAndTimes) {
+    graph.on(
+        "GET",
+        DELTA,
+        s -> {
+          if (s.params().containsKey("$deltatoken")) {
+            return Reply.ok(
+                "{\"value\":[],\"@odata.deltaLink\":\"" + delta("$deltatoken=d2") + "\"}");
+          }
+          String filter = s.params().get("$filter");
+          Instant cutoff =
+              filter == null
+                  ? Instant.MIN
+                  : Instant.parse(filter.substring("receivedDateTime ge ".length()));
+          var items = new StringBuilder();
+          for (int i = 0; i < idsAndTimes.length; i += 2) {
+            if (!Instant.parse(idsAndTimes[i + 1]).isBefore(cutoff)) {
+              items.append(items.isEmpty() ? "" : ",");
+              items.append(
+                  "{\"id\":\""
+                      + idsAndTimes[i]
+                      + "\",\"receivedDateTime\":\""
+                      + idsAndTimes[i + 1]
+                      + "\"}");
+            }
+          }
+          return Reply.ok(
+              "{\"value\":["
+                  + items
+                  + "],\"@odata.deltaLink\":\""
+                  + delta("$deltatoken=d1")
+                  + "\"}");
+        });
+  }
+
+  @Test
+  void fromNowAsksOnlyForMailFromNowOnAndSendsNothing() {
+    clock = new TestClock("2026-12-02T16:00:00.789Z");
+    mailbox("old", "2026-12-02T15:00:00Z", "later", "2026-12-02T16:30:00Z");
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h);
+    assertThat(graph.requests("GET", DELTA)).hasSize(1);
+    assertThat(graph.seen.getFirst().params())
+        .containsEntry("$filter", "receivedDateTime ge 2026-12-02T16:00:00Z");
+    assertThat(h.emitted).isEmpty();
+    tick(h); // later rounds follow the delta link, which carries the filter itself
+    assertThat(graph.seen.getLast().params()).doesNotContainKey("$filter");
+  }
+
+  @Test
+  void lookBackSendsOnlyMailNewerThanTheCutoff() {
+    clock = new TestClock("2026-12-02T16:00:00Z");
+    mailbox(
+        "old", "2026-12-02T13:29:59Z",
+        "edge", "2026-12-02T13:30:00Z",
+        "new", "2026-12-02T15:59:00Z");
+    var h = started(new MsMailIn(), lookBack(2.5));
+    tick(h);
+    assertThat(graph.seen.getFirst().params())
+        .containsEntry("$filter", "receivedDateTime ge 2026-12-02T13:30:00Z");
+    assertThat(ids(h)).containsExactly("edge", "new");
+    assertThat(h.logLines).contains("info: first run: looking back 2.5 h");
+  }
+
+  @Test
+  void lookBackDefaultsToSeventyTwoHoursWhenTheValueIsMissing() {
+    clock = new TestClock("2026-12-05T00:00:00Z");
+    mailbox();
+    var h = started(new MsMailIn(), lookBack(null));
+    tick(h);
+    assertThat(graph.seen.getFirst().params().get("$filter"))
+        .isEqualTo("receivedDateTime ge 2026-12-02T00:00:00Z");
+    assertThat(h.logLines).contains("info: first run: looking back 72 h");
+  }
+
+  @Test
+  void emitExistingAsksForTheWholeFolderAndSaysSo() {
+    mailbox("a", "2020-01-01T00:00:00Z");
+    var h = started(new MsMailIn(), config("emit-existing", false));
+    tick(h);
+    assertThat(graph.seen.getFirst().params()).doesNotContainKey("$filter");
+    assertThat(ids(h)).containsExactly("a");
+    assertThat(h.logLines).contains("info: first run: emitting existing");
+  }
+
+  /** 410 for the saved delta link d1; everything else is a filtered first request or catch-up. */
+  void goneAfterFirstRound(String... idsAndTimes) {
+    graph.on(
+        "GET",
+        DELTA,
+        s -> {
+          if ("d1".equals(s.params().get("$deltatoken"))) {
+            return Reply.error(410, "syncStateNotFound", "Too old.");
+          }
+          String filter = s.params().get("$filter");
+          Instant cutoff =
+              filter == null
+                  ? Instant.MIN
+                  : Instant.parse(filter.substring("receivedDateTime ge ".length()));
+          var items = new StringBuilder();
+          for (int i = 0; i < idsAndTimes.length; i += 2) {
+            if (!Instant.parse(idsAndTimes[i + 1]).isBefore(cutoff)) {
+              items
+                  .append(items.isEmpty() ? "" : ",")
+                  .append("{\"id\":\"" + idsAndTimes[i] + "\"}");
+            }
+          }
+          return Reply.ok(
+              "{\"value\":["
+                  + items
+                  + "],\"@odata.deltaLink\":\""
+                  + delta("$deltatoken=d1")
+                  + "\"}");
+        });
+  }
+
+  List<String> filters() {
+    return graph.requests("GET", DELTA).stream().map(r -> r.params().get("$filter")).toList();
+  }
+
+  @Test
+  void after410FromNowCatchesUpFromTheLastTimeItWasUpToDateAndEmits() {
+    var clock = new TestClock("2026-12-02T16:00:00Z");
+    this.clock = clock;
+    goneAfterFirstRound("before", "2026-12-02T15:00:00Z", "gap", "2026-12-02T17:00:00Z");
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h); // up to date at 16:00; sends nothing
+    assertThat(h.emitted).isEmpty();
+    clock.now = Instant.parse("2026-12-02T20:00:00Z");
+    tick(h); // d1 is gone: catch up from 16:00, not from 20:00
+    assertThat(filters())
+        .containsExactly(
+            "receivedDateTime ge 2026-12-02T16:00:00Z",
+            null,
+            "receivedDateTime ge 2026-12-02T15:59:00Z");
+    assertThat(ids(h)).containsExactly("gap");
+    assertThat(h.logLines)
+        .contains(
+            "warn: The saved place expired (410 Gone); catching up from 2026-12-02T15:59:00Z");
+    assertThat(h.failures).isEmpty();
+  }
+
+  @Test
+  void after410LookBackCatchesUpFromTheLastTimeToo() {
+    var clock = new TestClock("2026-12-02T16:00:00Z");
+    this.clock = clock;
+    goneAfterFirstRound(
+        "old",
+        "2026-12-02T14:00:00Z",
+        "mid",
+        "2026-12-02T15:30:00Z",
+        "gap",
+        "2026-12-02T18:00:00Z");
+    var h = started(new MsMailIn(), lookBack(1.0));
+    tick(h); // cutoff 15:00: sends mid
+    // (the fake has no end time: gap is already in the window of the first run)
+    assertThat(ids(h)).containsExactly("mid", "gap");
+    clock.now = Instant.parse("2026-12-02T20:00:00Z");
+    tick(h);
+    assertThat(filters().getLast()).isEqualTo("receivedDateTime ge 2026-12-02T15:59:00Z");
+    assertThat(ids(h)).containsExactly("mid", "gap", "gap"); // mid is before 16:00: not again
+  }
+
+  @Test
+  void aFailedCatchUpKeepsTheSavedPlaceAndTheNextPollTriesAgainFromTheSameTime() {
+    var clock = new TestClock("2026-12-02T16:00:00Z");
+    this.clock = clock;
+    var failing = new java.util.concurrent.atomic.AtomicBoolean();
+    graph.on(
+        "GET",
+        DELTA,
+        s -> {
+          if ("d1".equals(s.params().get("$deltatoken"))) {
+            return Reply.error(410, "syncStateNotFound", "Too old.");
+          }
+          if (s.params().containsKey("$filter") && failing.get()) {
+            return Reply.error(500, "boom", "oops");
+          }
+          return Reply.ok(
+              "{\"value\":[{\"id\":\"m\"}],\"@odata.deltaLink\":\""
+                  + delta("$deltatoken=d1")
+                  + "\"}");
+        });
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h); // up to date at 16:00 (m is emitted only if it were not quiet)
+    assertThat(h.emitted).isEmpty();
+    clock.now = Instant.parse("2026-12-02T20:00:00Z");
+    failing.set(true);
+    tick(h); // 410, then the catch-up fails
+    assertThat(h.emitted).isEmpty();
+    assertThat(h.contexts.get(com.modcron.node.Context.Level.NODE).get("delta")).isNotNull();
+    clock.now = Instant.parse("2026-12-02T21:00:00Z");
+    failing.set(false);
+    tick(h); // 410 again; the catch-up starts from the same original time and works
+    assertThat(filters().getLast()).isEqualTo("receivedDateTime ge 2026-12-02T15:59:00Z");
+    assertThat(ids(h)).containsExactly("m");
+    assertThat(h.logLines.stream().filter(l -> l.contains("catching up from 2026-12-02T15:59:00Z")))
+        .hasSize(2);
+  }
+
+  @Test
+  void aTriggerStoppedDuringACallEmitsAndSavesNothing() {
+    var node = new MsMailIn();
+    var holder = new java.util.concurrent.atomic.AtomicReference<TestHost<MsMailIn.Config>>();
+    graph.on(
+        "GET",
+        DELTA,
+        s -> {
+          node.stop(holder.get());
+          return Reply.ok(
+              "{\"value\":[{\"id\":\"a\"}],\"@odata.deltaLink\":\""
+                  + delta("$deltatoken=d1")
+                  + "\"}");
+        });
+    var h = started(node, config("emit-existing", false));
+    holder.set(h);
+    tick(h);
+    assertThat(h.emitted).isEmpty();
+    assertThat(h.contexts.getOrDefault(com.modcron.node.Context.Level.NODE, java.util.Map.of()))
+        .doesNotContainKey("delta");
+    assertThat(h.registrationClosed).isTrue();
+  }
+
+  @Test
+  void a410OnTheRestartIsNotLoopedOn() {
+    graph.on("GET", DELTA, s -> Reply.error(410, "syncStateNotFound", "Too old."));
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h);
+    assertThat(graph.requests("GET", DELTA)).hasSize(2); // the restart is tried once, not again
+    assertThat(h.failures).isEmpty();
+  }
+
+  @Test
+  void after410WithoutALastTimeItMakesTheFirstRunAgain() {
+    // A saved place from before caughtUpAt existed.
+    var clock = new TestClock("2026-12-02T16:00:00Z");
+    this.clock = clock;
+    goneAfterFirstRound("a", "2026-12-02T10:00:00Z", "b", "2026-12-02T17:00:00Z");
+    var old = com.modcron.nodes.microsoft.Support.F.objectNode();
+    old.put("source", "mail:/me/mailFolders/inbox/messages/delta?{}");
+    old.put("link", delta("$deltatoken=d1"));
+    old.put("silent", false);
+    old.put("startedAt", "2026-12-01T00:00:00Z");
+    var h = started(new MsMailIn(), config("from-now", false));
+    h.context(com.modcron.node.Context.Level.NODE).set("delta", old);
+    tick(h);
+    assertThat(filters()).containsExactly(null, "receivedDateTime ge 2026-12-02T16:00:00Z");
+    assertThat(h.emitted).isEmpty(); // from-now: quiet
+    assertThat(h.logLines).contains("info: first run: from now");
+
+    var lb = started(new MsMailIn(), lookBack(10.0));
+    lb.context(com.modcron.node.Context.Level.NODE).set("delta", old);
+    tick(lb);
+    assertThat(ids(lb))
+        .containsExactly("a", "b"); // look-back: the first run emits its window (06:00 on)
+  }
+
+  @Test
+  void a410DuringTheFirstRunItselfMakesTheFirstRunAgain() {
+    var clock = new TestClock("2026-12-02T16:00:00Z");
+    this.clock = clock;
+    var calls = new AtomicInteger();
+    graph.on(
+        "GET",
+        DELTA,
+        s -> {
+          int n = calls.incrementAndGet();
+          if (n == 1) {
+            return Reply.ok("{\"value\":[],\"@odata.nextLink\":\"" + delta("$skiptoken=2") + "\"}");
+          }
+          if (n == 2) {
+            clock.now = Instant.parse("2026-12-02T16:10:00Z");
+            return Reply.error(410, "syncStateNotFound", "Too old.");
+          }
+          return Reply.ok(
+              "{\"value\":[],\"@odata.deltaLink\":\"" + delta("$deltatoken=d1") + "\"}");
+        });
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h);
+    assertThat(filters().getFirst()).isEqualTo("receivedDateTime ge 2026-12-02T16:00:00Z");
+    assertThat(filters().getLast()).isEqualTo("receivedDateTime ge 2026-12-02T16:10:00Z");
+    assertThat(h.emitted).isEmpty();
+    assertThat(h.logLines).noneMatch(l -> l.contains("catching up"));
+  }
+
+  @Test
+  void theSourceKeyHasNoTimeAndIsTheOneFromBeforeTheFilter() {
+    var clock = new TestClock("2026-12-02T16:00:00Z");
+    this.clock = clock;
+    mailbox();
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h);
+    String source =
+        h.contexts.get(com.modcron.node.Context.Level.NODE).get("delta").path("source").asString();
+    // The same text as the saved place of an earlier version had: a deployed node keeps its place.
+    assertThat(source).isEqualTo("mail:/me/mailFolders/inbox/messages/delta?{}");
+
+    clock.now = Instant.parse("2026-12-03T09:00:00Z");
+    var again = started(new MsMailIn(), config("from-now", false));
+    again.contexts.putAll(h.contexts);
+    tick(again); // the same source: no new first run, no filter
+    assertThat(graph.seen.getLast().params()).doesNotContainKey("$filter");
+    assertThat(again.logLines).noneMatch(l -> l.contains("first run"));
+    // The mode does not change the source either.
+    var lb = started(new MsMailIn(), lookBack(5.0));
+    lb.contexts.putAll(h.contexts);
+    tick(lb);
+    assertThat(lb.logLines).noneMatch(l -> l.contains("first run"));
+  }
+
+  @Test
+  void aFirstRunWritesToTheLogAndAQuietRoundDoesNot() {
+    // 25 pages, then the delta link.
+    graph.on(
+        "GET",
+        DELTA,
+        s -> {
+          if (s.params().containsKey("$deltatoken")) {
+            return Reply.ok(
+                "{\"value\":[],\"@odata.deltaLink\":\"" + delta("$deltatoken=d2") + "\"}");
+          }
+          int page = Integer.parseInt(s.params().getOrDefault("$skiptoken", "1"));
+          return page < 25
+              ? Reply.ok(
+                  "{\"value\":[],\"@odata.nextLink\":\""
+                      + delta("$skiptoken=" + (page + 1))
+                      + "\"}")
+              : Reply.ok("{\"value\":[],\"@odata.deltaLink\":\"" + delta("$deltatoken=d1") + "\"}");
+        });
+    var h = started(new MsMailIn(), config("emit-existing", false));
+    tick(h);
+    assertThat(h.logLines)
+        .containsExactly(
+            "info: first run: emitting existing",
+            "info: first run: page 10",
+            "info: first run: page 20",
+            "info: first run: caught up; watching for changes");
+    tick(h);
+    assertThat(h.logLines).hasSize(4);
+  }
+
+  @Test
+  void aTickIsSkippedAtDebugLevelWhileThePollBeforeIsStillRunning() {
+    var h = started(new MsMailIn(), config("from-now", false));
+    graph.on(
+        "GET",
+        DELTA,
+        s -> {
+          try {
+            Thread.ofVirtual().start(() -> tick(h)).join(); // another tick, while this one runs
+          } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+          }
+          return Reply.ok(
+              "{\"value\":[],\"@odata.deltaLink\":\"" + delta("$deltatoken=d1") + "\"}");
+        });
+    tick(h);
+    assertThat(graph.requests("GET", DELTA)).hasSize(1);
+    assertThat(h.logLines).contains("debug: Poll skipped: the last poll is still running");
+  }
+
+  @Test
+  void theHoursToLookBackAreChecked() {
+    var draft = TestHost.draft(false, false, java.util.Set.of());
+    assertThat(new MsMailIn().validate(lookBack(null), draft)).hasSize(1);
+    assertThat(new MsMailIn().validate(lookBack(0.0), draft)).hasSize(1);
+    assertThat(new MsMailIn().validate(lookBack(-3.0), draft)).hasSize(1);
+    assertThat(new MsMailIn().validate(lookBack(0.5), draft)).isEmpty();
+    // Another mode does not look at the hours.
+    assertThat(new MsMailIn().validate(config("from-now", false), draft)).isEmpty();
+  }
+
+  // ---------------------------------------------------------------- pages over the answer cap
+
+  /**
+   * A delta that honours {@code Prefer: odata.maxpagesize} on every request, as Graph's message
+   * delta does: the saved link {@code $deltatoken=1} holds {@code bodies.length} mails, served
+   * {@code maxpagesize} at a time through {@code $skiptoken=<offset>} next links.
+   */
+  void bigMailsBehindTheDeltaLink(int... bodyBytes) {
+    graph.on(
+        "GET",
+        "/me/mailFolders/inbox/messages/delta",
+        s -> {
+          var p = s.params();
+          if (!p.containsKey("$deltatoken") && !p.containsKey("$skiptoken")) {
+            return Reply.ok(
+                "{\"value\":[],\"@odata.deltaLink\":\"" + delta("$deltatoken=1") + "\"}");
+          }
+          if ("2".equals(p.get("$deltatoken"))) {
+            return Reply.ok(
+                "{\"value\":[],\"@odata.deltaLink\":\"" + delta("$deltatoken=2") + "\"}");
+          }
+          int from = p.containsKey("$skiptoken") ? Integer.parseInt(p.get("$skiptoken")) : 0;
+          var m =
+              java.util.regex.Pattern.compile("maxpagesize=(\\d+)")
+                  .matcher(s.headers().getOrDefault("prefer", ""));
+          int size = m.find() ? Integer.parseInt(m.group(1)) : 1000;
+          int to = Math.min(bodyBytes.length, from + size);
+          StringBuilder page = new StringBuilder("{\"value\":[");
+          for (int i = from; i < to; i++) {
+            page.append(i > from ? "," : "")
+                .append("{\"id\":\"m")
+                .append(i)
+                .append("\",\"body\":{\"content\":\"")
+                .append("x".repeat(bodyBytes[i]))
+                .append("\"}}");
+          }
+          page.append("],")
+              .append(to < bodyBytes.length ? "\"@odata.nextLink\":\"" : "\"@odata.deltaLink\":\"")
+              .append(to < bodyBytes.length ? delta("$skiptoken=" + to) : delta("$deltatoken=2"))
+              .append("\"}");
+          return Reply.ok(page.toString());
+        });
+  }
+
+  @Test
+  void aPageOverTheAnswerCapIsAskedForAgainInSmallerPages() {
+    int[] bodies = new int[50];
+    java.util.Arrays.fill(bodies, 250_000); // 12.5 MB in one page of 50: newsletters
+    bigMailsBehindTheDeltaLink(bodies);
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h); // first run, quiet, to $deltatoken=1
+    tick(h);
+    assertThat(ids(h)).hasSize(50).doesNotHaveDuplicates();
+    assertThat(h.failures).isEmpty();
+    assertThat(
+            h.contexts
+                .get(com.modcron.node.Context.Level.NODE)
+                .get("delta")
+                .path("link")
+                .asString())
+        .endsWith("$deltatoken=2");
+    assertThat(h.logLines)
+        .anyMatch(l ->
+            l.startsWith("warn: ")
+                && l.contains("larger than 10 MB")
+                && l.contains("25 items at a time"));
+    // The next round asks for 50 again.
+    tick(h);
+    assertThat(graph.seen.getLast().headers().get("prefer")).isEqualTo("odata.maxpagesize=50");
+  }
+
+  /** One mail over the answer cap is skipped visibly, like Gmail In's mail too large. */
+  @Test
+  void oneMailOverTheAnswerCapIsSkippedWithTheAlarmAndTheNextOneIsSent() {
+    bigMailsBehindTheDeltaLink(1_000, 11 * 1024 * 1024, 1_000);
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h);
+    tick(h);
+    assertThat(ids(h)).containsExactly("m0", "m2");
+    assertThat(h.failures).isEmpty();
+    assertThat(h.logLines)
+        .anyMatch(l -> l.startsWith("warn: Skipped the item m1: larger than 10 MB"));
+    assertThat(h.alarm).contains("skipped an item, m1: larger than 10 MB");
+    assertThat(
+            h.contexts
+                .get(com.modcron.node.Context.Level.NODE)
+                .get("delta")
+                .path("link")
+                .asString())
+        .endsWith("$deltatoken=2");
+    tick(h); // the next poll that works clears the alarm
+    assertThat(h.alarm).isNull();
+    assertThat(ids(h)).containsExactly("m0", "m2");
+  }
+
+  /**
+   * Maxpagesize is a hint. If Graph still gives several items in the page
+   * that is too large, none is skipped: the place stays and the poll counts as stuck.
+   */
+  @Test
+  void aPageOverTheCapWithSeveralItemsAtPageSizeOneSkipsNothing() {
+    String big = "x".repeat(6 * 1024 * 1024);
+    graph.on(
+        "GET",
+        "/me/mailFolders/inbox/messages/delta",
+        s ->
+            s.params().containsKey("$deltatoken")
+                ? Reply.ok(
+                    "{\"value\":[{\"id\":\"a\",\"body\":\""
+                        + big
+                        + "\"},{\"id\":\"b\",\"body\":\""
+                        + big
+                        + "\"}],\"@odata.deltaLink\":\""
+                        + delta("$deltatoken=2")
+                        + "\"}")
+                : Reply.ok(
+                    "{\"value\":[],\"@odata.deltaLink\":\"" + delta("$deltatoken=1") + "\"}"));
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h);
+    tick(h);
+    assertThat(ids(h)).isEmpty();
+    assertThat(h.logLines).noneMatch(l -> l.contains("Skipped the item"));
+    assertThat(h.logLines).anyMatch(l -> l.contains("gave 2 items although asked for one"));
+    assertThat(
+            h.contexts
+                .get(com.modcron.node.Context.Level.NODE)
+                .get("delta")
+                .path("link")
+                .asString())
+        .endsWith("$deltatoken=1");
+    assertThat(h.alarm).isNotNull();
+  }
+
+  /** A removal too large to read is still sent as a removal (its id). */
+  @Test
+  void aRemovalTooLargeToReadIsSentAsARemoval() {
+    String pad = "x".repeat(11 * 1024 * 1024);
+    graph.on(
+        "GET",
+        "/me/mailFolders/inbox/messages/delta",
+        s ->
+            s.params().containsKey("$deltatoken")
+                ? Reply.ok(
+                    "{\"value\":[{\"id\":\"gone\",\"@removed\":{\"reason\":\"deleted\"},"
+                        + "\"pad\":\""
+                        + pad
+                        + "\"}],\"@odata.deltaLink\":\""
+                        + delta("$deltatoken=2")
+                        + "\"}")
+                : Reply.ok(
+                    "{\"value\":[],\"@odata.deltaLink\":\"" + delta("$deltatoken=1") + "\"}"));
+    var h = started(new MsMailIn(), config("from-now", true));
+    tick(h);
+    tick(h);
+    assertThat(ids(h)).containsExactly("gone");
+    var m = (Message) h.emitted.getFirst()[1];
+    assertThat(m.tags()).contains("deleted");
+    assertThat(m.payload().has(DeltaPoller.TOO_LARGE)).isFalse();
+    assertThat(m.payload().has("pad")).isFalse();
+    assertThat(h.logLines).noneMatch(l -> l.contains("Skipped the item"));
+  }
+
+  // ------------------------------------------------------- disabled part-way through a page
+
+  @Test
+  void aDisablePartWayThroughAPageDoesNotSendItsFirstItemsTwice() {
+    savedLinkAnswersPage(
+        "{\"value\":[{\"id\":\"a\"},{\"id\":\"b\"},{\"id\":\"c\"},{\"id\":\"d\"}],"
+            + "\"@odata.deltaLink\":\""
+            + delta("$deltatoken=2")
+            + "\"}");
+    var h =
+        new TestHost<MsMailIn.Config>(config("from-now", false)) {
+          @Override
+          public void emit(String output, Message message) {
+            super.emit(output, message);
+            if (emitted.size() == 2) {
+              disabled = true; // the operator disables it while the page is being sent
+            }
+          }
+        };
+    h.secrets.put("conn", "tok");
+    h.recordFailures = true;
+    new MsMailIn().start(h);
+    tick(h); // first run, quiet: place $deltatoken=1
+    tick(h); // a, b sent; c refused
+    assertThat(ids(h)).containsExactly("a", "b");
+    var node = h.contexts.get(com.modcron.node.Context.Level.NODE);
+    assertThat(node.get("delta").path("link").asString()).endsWith("$deltatoken=1");
+    assertThat(node.get(DeltaPoller.PARTIAL_KEY).path("sent").toString()).contains("a", "b");
+    h.disabled = false; // enabled again: the page is read again from the saved place
+    tick(h);
+    assertThat(ids(h)).containsExactly("a", "b", "c", "d");
+    assertThat(node.get("delta").path("link").asString()).endsWith("$deltatoken=2");
+    assertThat(node).doesNotContainKey(DeltaPoller.PARTIAL_KEY);
+    assertThat(h.failures).isEmpty();
+  }
+
+  /** After the quiet first run, the saved link answers this page. */
+  void savedLinkAnswersPage(String page) {
+    graph.on(
+        "GET",
+        "/me/mailFolders/inbox/messages/delta",
+        s ->
+            "1".equals(s.params().get("$deltatoken"))
+                ? Reply.ok(page)
+                : Reply.ok(
+                    s.params().containsKey("$deltatoken")
+                        ? "{\"value\":[],\"@odata.deltaLink\":\"" + delta("$deltatoken=2") + "\"}"
+                        : "{\"value\":[],\"@odata.deltaLink\":\""
+                            + delta("$deltatoken=1")
+                            + "\"}"));
+  }
+
+  // ---------------------------------------------------------------- stuck polls (poller rule)
+
+  /** After the quiet first run, the saved link answers what {@code answer} says per call. */
+  void savedLinkAnswers(java.util.function.IntFunction<Reply> answer) {
+    var calls = new AtomicInteger();
+    graph.on(
+        "GET",
+        "/me/mailFolders/inbox/messages/delta",
+        s ->
+            s.params().containsKey("$deltatoken")
+                ? answer.apply(calls.incrementAndGet())
+                : Reply.ok(
+                    "{\"value\":[],\"@odata.deltaLink\":\"" + delta("$deltatoken=1") + "\"}"));
+  }
+
+  @Test
+  void theSameErrorAtTheSamePlaceFiveTimesInARowFailsTheTriggerOnTheFifth() {
+    savedLinkAnswers(n -> Reply.error(400, "generalException", "broken"));
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h); // first run
+    for (int i = 1; i <= 4; i++) {
+      tick(h);
+      assertThat(h.failures).as("after failure " + i).isEmpty();
+    }
+    tick(h);
+    assertThat(h.failures).hasSize(1);
+    assertThat(h.failures.getFirst().getMessage())
+        .contains(
+            "Graph answered 400 generalException: broken", "5 polls in a row", "$deltatoken=1");
+    assertThat(h.logLines).filteredOn(l -> l.startsWith("warn: ")).hasSize(4);
+    // It has stopped polling.
+    int calls = graph.seen.size();
+    tick(h);
+    assertThat(graph.seen).hasSize(calls);
+  }
+
+  /**
+   * A gateway's HTML error page carries a per-request reference, so its text never
+   * repeats; the same status and Graph code (none here) still count as the same error.
+   */
+  @Test
+  void theSameStatusAndCodeWithADifferentTextCountsAsTheSameError() {
+    savedLinkAnswers(n ->
+        new Reply(
+            404,
+            ("<html><body>Not found. Reference #18.a3c5" + n + "</body></html>").getBytes(),
+            java.util.Map.of("Content-Type", "text/html")));
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h);
+    for (int i = 1; i <= 4; i++) {
+      tick(h);
+    }
+    assertThat(h.failures).isEmpty();
+    tick(h);
+    assertThat(h.failures).hasSize(1);
+    assertThat(h.failures.getFirst().getMessage()).contains("Reference #18.a3c55", "5 polls");
+    assertThat(DeltaPoller.sameness(new GraphException(404, "ErrorItemNotFound", "a", "r1"), "x"))
+        .isEqualTo(
+            DeltaPoller.sameness(new GraphException(404, "ErrorItemNotFound", "b", "r2"), "y"));
+    assertThat(DeltaPoller.sameness(new GraphException(404, "A", "m", ""), "x"))
+        .isNotEqualTo(DeltaPoller.sameness(new GraphException(404, "B", "m", ""), "x"));
+  }
+
+  @Test
+  void aStuckPollRaisesTheAlarmAtEveryFailureAndAGoodPollClearsIt() {
+    savedLinkAnswers(n ->
+        n <= 2
+            ? Reply.error(404, "ErrorItemNotFound", "gone")
+            : Reply.ok("{\"value\":[],\"@odata.deltaLink\":\"" + delta("$deltatoken=1") + "\"}"));
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h);
+    tick(h);
+    assertThat(h.alarm).contains("failed 1 poll in a row", "404");
+    tick(h);
+    assertThat(h.alarm).contains("failed 2 polls in a row");
+    tick(h);
+    assertThat(h.alarm).isNull();
+    assertThat(h.failures).isEmpty();
+  }
+
+  @Test
+  void aSuccessAnswerThatIsNotJsonIsAnOutageNotStuck() {
+    savedLinkAnswers(n ->
+        new Reply(
+            200,
+            "<html>Please log in to the hotel wifi</html>".getBytes(),
+            java.util.Map.of("Content-Type", "text/html")));
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h);
+    for (int i = 0; i < 8; i++) {
+      tick(h);
+      h.advance(java.time.Duration.ofMinutes(15));
+    }
+    assertThat(h.failures).isEmpty();
+    assertThat(h.alarm).contains("has not reached Microsoft Graph", "not JSON");
+  }
+
+  @Test
+  void aSuccessOrAnotherErrorStartsTheCountAgain() {
+    // 4 of one error, a success, 4 more, another error, 4 more: never 5 in a row.
+    savedLinkAnswers(n ->
+        n == 5
+            ? Reply.ok("{\"value\":[],\"@odata.deltaLink\":\"" + delta("$deltatoken=1") + "\"}")
+            : n == 10
+                ? Reply.error(400, "otherException", "different")
+                : Reply.error(400, "generalException", "broken"));
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h);
+    for (int i = 1; i <= 14; i++) {
+      tick(h);
+    }
+    assertThat(h.failures).isEmpty();
+    tick(h); // the 5th "broken" since the other error
+    assertThat(h.failures).hasSize(1);
+  }
+
+  // ------------------------------------------------- outages and sign-in (poller rule)
+
+  long count(TestHost<?> h, String prefix) {
+    return h.logLines.stream().filter(l -> l.startsWith(prefix)).count();
+  }
+
+  @Test
+  void anOutageNeverFailsTheTriggerAndLogsOneLineAtItsStartAndOneAtItsEnd() throws Exception {
+    savedLinkAnswers(
+        n -> Reply.ok("{\"value\":[],\"@odata.deltaLink\":\"" + delta("$deltatoken=1") + "\"}"));
+    clock = java.time.Clock.fixed(Instant.parse("2026-12-03T01:02:00Z"), java.time.ZoneOffset.UTC);
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h); // first run
+    graph.down();
+    for (int i = 0; i < 10; i++) {
+      tick(h);
+      h.advance(java.time.Duration.ofMinutes(15)); // past any back-off, so each tick polls
+    }
+    assertThat(h.failures).isEmpty();
+    assertThat(count(h, "warn: Could not reach Microsoft Graph")).isEqualTo(10);
+    assertThat(h.logLines.stream().filter(l -> l.startsWith("error: ")))
+        .singleElement()
+        .asString()
+        .startsWith(
+            "error: Test node has not reached Microsoft Graph since 01:02 UTC (Graph could not be"
+                + " reached")
+        .endsWith("; still retrying");
+    // The node's alarm is raised on every failed try, always saying since when, and stays up.
+    assertThat(h.alarms)
+        .hasSize(10)
+        .allMatch(a -> a.startsWith("Test node has not reached Microsoft Graph since 01:02 UTC ("));
+    assertThat(h.alarm).isNotNull();
+    int cleared = h.alarmsCleared.get();
+    graph.up();
+    tick(h);
+    assertThat(h.logLines.stream().filter(l -> l.startsWith("info: Test node reached")))
+        .containsExactly("info: Test node reached Microsoft Graph again after 150 minutes");
+    assertThat(h.alarm).isNull();
+    assertThat(h.alarmsCleared.get()).isGreaterThan(cleared);
+    tick(h);
+    assertThat(count(h, "info: Test node reached")).isEqualTo(1);
+    assertThat(h.failures).isEmpty();
+  }
+
+  @Test
+  void anyServerErrorWith500IncludedIsAnOutageNotStuck() {
+    for (int status : new int[] {500, 501, 502, 503, 504, 507, 599}) {
+      assertThat(DeltaPoller.trouble(new GraphException(status, "x", "y", "")))
+          .as("status " + status)
+          .isEqualTo(DeltaPoller.Trouble.UNREACHABLE);
+    }
+    assertThat(DeltaPoller.trouble(new GraphException(429, "x", "y", "")))
+        .isEqualTo(DeltaPoller.Trouble.UNREACHABLE);
+    savedLinkAnswers(n -> Reply.error(500, "generalException", "broken"));
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h);
+    for (int i = 0; i < 8; i++) {
+      tick(h);
+      h.advance(java.time.Duration.ofMinutes(15));
+    }
+    assertThat(h.failures).isEmpty();
+    assertThat(h.alarm).contains("has not reached Microsoft Graph");
+  }
+
+  /**
+   * The engine ends a node's alarm when it is disabled but keeps the listener; an outage that
+   * outlasts a disable and enable raises it again at the next failed try.
+   */
+  @Test
+  void anAlarmEndedByTheEngineComesBackAtTheNextFailedTry() throws Exception {
+    savedLinkAnswers(n -> Reply.error(503, "serviceNotAvailable", "later"));
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h); // first run (the start path works)
+    tick(h);
+    assertThat(h.alarm).isNotNull();
+    h.alarm = null; // disable: the engine ends the alarm; enable: the same poller goes on
+    h.advance(java.time.Duration.ofMinutes(15));
+    tick(h);
+    assertThat(h.alarm).startsWith("Test node has not reached Microsoft Graph since");
+    assertThat(count(h, "error: ")).isEqualTo(1); // one error line for the whole outage
+  }
+
+  @Test
+  void everyGoodPollClearsTheAlarm() {
+    savedLinkAnswers(
+        n -> Reply.ok("{\"value\":[],\"@odata.deltaLink\":\"" + delta("$deltatoken=1") + "\"}"));
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h);
+    tick(h);
+    tick(h);
+    assertThat(h.alarmsCleared).hasValue(3);
+    assertThat(h.alarms).isEmpty();
+  }
+
+  @Test
+  void duringAnOutageTheWaitGrowsToFifteenMinutesAndNoMore() throws Exception {
+    clock = java.time.Clock.fixed(Instant.parse("2026-12-03T01:00:00Z"), java.time.ZoneOffset.UTC);
+    savedLinkAnswers(n -> Reply.error(503, "serviceNotAvailable", "later"));
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h);
+    for (int i = 0; i < 12; i++) { // 2 s, 4 s ... 4096 s: the waits reach the cap
+      tick(h);
+      h.advance(java.time.Duration.ofMinutes(15));
+    }
+    assertThat(count(h, "warn: Could not reach")).isEqualTo(12);
+    assertThat(h.logLines.getLast()).contains("next in about 900 s").contains("503");
+    tick(h); // a try now; the next one 15 minutes (less half an interval) later
+    h.advance(java.time.Duration.ofMinutes(14));
+    tick(h);
+    assertThat(count(h, "warn: Could not reach")).isEqualTo(13);
+    h.advance(java.time.Duration.ofSeconds(30));
+    tick(h);
+    assertThat(count(h, "warn: Could not reach")).isEqualTo(14);
+    assertThat(h.failures).isEmpty();
+  }
+
+  @Test
+  void a401AfterAFreshTokenRaisesTheAlarmAtOnceAndFailsTheTriggerAfterFive() {
+    savedLinkAnswers(
+        n -> Reply.error(401, "InvalidAuthenticationToken", "Access token has expired."));
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h);
+    int before = graph.seen.size();
+    tick(h);
+    assertThat(graph.seen.size() - before).isEqualTo(2); // once with a current token
+    String why =
+        "The service 'conn' may need signing in again: Graph answered 401"
+            + " InvalidAuthenticationToken: Access token has expired.";
+    assertThat(h.alarm).isEqualTo(why);
+    assertThat(h.failures).isEmpty();
+    for (int i = 2; i < DeltaPoller.MAX_FAILURES_IN_A_ROW; i++) {
+      tick(h);
+    }
+    assertThat(h.failures).isEmpty();
+    tick(h);
+    assertThat(h.failures)
+        .singleElement()
+        .extracting(Throwable::getMessage)
+        .asString()
+        .startsWith("Failed 5 polls in a row: " + why);
+    assertThat(h.registrationClosed).isTrue();
+  }
+
+  @Test
+  void aSignInThatComesBackClearsTheAlarmAndStartsTheCountAgain() {
+    var h = new TestHost<>(config("from-now", false)); // not signed in: no token
+    h.recordFailures = true;
+    graph.on(
+        "GET",
+        "/me/mailFolders/inbox/messages/delta",
+        Reply.ok("{\"value\":[],\"@odata.deltaLink\":\"" + delta("$deltatoken=1") + "\"}"));
+    new MsMailIn().start(h);
+    for (int i = 0; i < 4; i++) {
+      tick(h);
+    }
+    assertThat(h.alarm).isNotNull();
+    h.secrets.put("conn", "tok"); // signed in again
+    tick(h);
+    assertThat(h.alarm).isNull();
+    h.secrets.remove("conn");
+    for (int i = 0; i < 4; i++) {
+      tick(h);
+    }
+    assertThat(h.failures).isEmpty();
+  }
+
+  @Test
+  void theEnginesNeedsSigningInIsASignInFailureByType() {
+    assertThat(
+            DeltaPoller.trouble(
+                new com.modcron.node.NeedsSigningIn("conn", "anything, in any words")))
+        .isEqualTo(DeltaPoller.Trouble.SIGN_IN);
+  }
+
+  @Test
+  void triggeredByHandDuringAnOutageItTriesAtOnceAndReportsTheRealError() throws Exception {
+    var node = new MsMailIn();
+    savedLinkAnswers(
+        n -> Reply.ok("{\"value\":[],\"@odata.deltaLink\":\"" + delta("$deltatoken=1") + "\"}"));
+    var h = started(node, config("from-now", false));
+    tick(h);
+    graph.down();
+    for (int i = 0; i < 8; i++) {
+      tick(h); // the waits grow beyond the interval: later ticks are skipped
+    }
+    assertThatThrownBy(() -> node.trigger(h, null))
+        .isInstanceOf(com.modcron.node.NodeError.class)
+        .hasMessageStartingWith("Graph could not be reached");
+    graph.up();
+    node.trigger(h, null);
+    assertThat(count(h, "info: Test node reached Microsoft Graph again")).isEqualTo(1);
+    assertThat(h.failures).isEmpty();
+  }
+
+  /** A listener gone stale during a reset refuses the alarm: a failed poll ends quietly. */
+  @Test
+  void aStaleHostThatRefusesTheAlarmEndsAFailedPollQuietly() throws Exception {
+    savedLinkAnswers(n -> Reply.error(503, "serviceNotAvailable", "later"));
+    var h =
+        new TestHost<>(config("from-now", false)) {
+          @Override
+          public void alarm(String text) {
+            throw new com.modcron.node.TriggerDisabled("stale");
+          }
+        };
+    h.clock = clock;
+    h.secrets.put("conn", "tok");
+    h.recordFailures = true;
+    new MsMailIn().start(h);
+    tick(h); // first run
+    var uncaught = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+    Thread t =
+        Thread.ofVirtual()
+            .uncaughtExceptionHandler((th, e) -> uncaught.set(e))
+            .start(() -> tick(h));
+    t.join();
+    assertThat(uncaught.get()).isNull();
+  }
+
+  /**
+   * A token the server could not give (any words) is an outage by type, not "stuck": the
+   * node's alarm and a back-off, never a failed trigger after five polls.
+   */
+  @Test
+  void aTokenTheServerCouldNotGiveIsAnOutageByTypeWhateverItsWords() {
+    var h =
+        new TestHost<>(config("from-now", false)) {
+          @Override
+          public String accessToken(String serviceName) throws com.modcron.node.NodeError {
+            throw new com.modcron.node.NodeError(
+                "Service 'conn' could not give a token now: the provider is down; tried again from"
+                    + " 12:40");
+          }
+        };
+    h.clock = clock;
+    h.recordFailures = true;
+    new MsMailIn().start(h);
+    for (int i = 0; i < 12; i++) {
+      tick(h);
+    }
+    assertThat(h.failures).as("never fails the trigger").isEmpty();
+    assertThat(h.alarm).as("the alarm says so").isNotNull().contains("could not give a token");
+  }
+
+  @Test
+  void theTokenFailureKeepsItsMessageForNodesThatPutItOnTheErrorOutput() {
+    var h = new TestHost<>(config("from-now", false));
+    var failure =
+        org.junit.jupiter.api.Assertions.assertThrows(
+            TokenUnavailable.class,
+            () ->
+                GraphClients.tokens(
+                        new TestHost<>(config("from-now", false)) {
+                          @Override
+                          public String accessToken(String n) throws com.modcron.node.NodeError {
+                            throw new com.modcron.node.NodeError("anything at all");
+                          }
+                        },
+                        "conn")
+                    .accessToken());
+    assertThat(failure.getMessage()).isEqualTo("anything at all");
+    assertThat(DeltaPoller.trouble(failure)).isEqualTo(DeltaPoller.Trouble.UNREACHABLE);
+    assertThat(h).isNotNull();
+  }
+}
