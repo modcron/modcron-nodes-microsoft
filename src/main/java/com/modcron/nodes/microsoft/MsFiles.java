@@ -184,11 +184,13 @@ public class MsFiles implements ProcessNode<MsFiles.Config> {
           String search,
       @Field(
               label = "Link type",
-              kind = FieldKind.SELECT,
+              kind = FieldKind.TEXT,
               options = {"view", "edit", "embed"},
               defaultValue = "\"view\"",
               showWhen = "operation=create-link",
-              help = "create-link: what the link allows.")
+              help =
+                  "create-link: what the link allows. The names offered are the usual ones; any"
+                      + " other type Microsoft Graph accepts is sent as typed.")
           String linkType,
       @Field(
               label = "Link scope",

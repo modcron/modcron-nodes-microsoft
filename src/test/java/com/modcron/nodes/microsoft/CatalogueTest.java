@@ -10,28 +10,32 @@ import org.junit.jupiter.api.Test;
 
 /** What the configuration window and bots see of every node type of this plugin. */
 class CatalogueTest {
+  /** Every node type and service type of this plugin. */
+  static final Class<?>[] TYPES = {
+      MsMail.class,
+      MsMailIn.class,
+      MsCalendar.class,
+      MsCalendarIn.class,
+      MsContacts.class,
+      MsContactsIn.class,
+      MsUsers.class,
+      MsFiles.class,
+      MsFilesIn.class,
+      MsExcel.class,
+      MsTeams.class,
+      MsTodo.class,
+      MsTodoIn.class,
+      MsPlanner.class,
+      MsGraph.class,
+      Microsoft365.class
+  };
+
   @Test
   void everyNodeTypeIsDescribedAndEveryFieldHasHelp() {
     Engine engine =
         Engine.builder()
             .classPathNodeTypes(false)
-            .nodeTypes(
-                MsMail.class,
-                MsMailIn.class,
-                MsCalendar.class,
-                MsCalendarIn.class,
-                MsContacts.class,
-                MsContactsIn.class,
-                MsUsers.class,
-                MsFiles.class,
-                MsFilesIn.class,
-                MsExcel.class,
-                MsTeams.class,
-                MsTodo.class,
-                MsTodoIn.class,
-                MsPlanner.class,
-                MsGraph.class,
-                Microsoft365.class)
+            .nodeTypes(TYPES)
             .build();
     engine.start();
     List<NodeTypeInfo> types;

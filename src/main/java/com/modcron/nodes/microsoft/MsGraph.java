@@ -54,7 +54,7 @@ public class MsGraph implements ProcessNode<MsGraph.Config> {
           String service,
       @Field(
               label = "Method",
-              kind = FieldKind.SELECT,
+              kind = FieldKind.TEXT,
               options = {"GET", "POST", "PUT", "PATCH", "DELETE"},
               defaultValue = "\"GET\"",
               help = "The HTTP method.")
