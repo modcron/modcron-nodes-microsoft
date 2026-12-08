@@ -49,9 +49,9 @@ Each resource is one node type with an operation select. The description and the
 
 ## Build
 
-Needs Java 26 or newer and Maven. **This repository cannot be built from outside yet:** it compiles against the Modcron Node API (`com.modcron:modcron-node-api`), and its tests run on the Modcron engine and test harness, none of which is public. For now, install the released plugin jar into a Modcron server (Plugins tab, "Install from GitHub", or copy it into `<dataDir>/plugins`). The Node API will be published as its own public repository.
+Needs Java 26 or newer and Maven. It compiles against the [Modcron Node API](https://github.com/modcron/modcron-node-api) (`com.modcron:modcron-node-api`; its [releases page](https://github.com/modcron/modcron-node-api/releases) has the jar and the `mvn install:install-file` command in its README). Its tests run on Modcron's engine and test harness, which are not public yet, so the full `mvn verify` cannot be run from outside yet. Until then, install the released plugin jar into a Modcron server (Plugins tab, "Install from GitHub", or copy it into `<dataDir>/plugins`).
 
-With those on a machine, `mvn package` builds `target/modcron-nodes-microsoft-<version>.jar`. Its manifest carries the plugin descriptor (`Modcron-Plugin-Repository: modcron/modcron-nodes-microsoft`). `release.sh` makes a GitHub release of it.
+On a machine that has the Node API and Modcron's engine and test harness, `mvn package` builds `target/modcron-nodes-microsoft-<version>.jar`. Its manifest carries the plugin descriptor (`Modcron-Plugin-Repository: modcron/modcron-nodes-microsoft`). `release.sh` makes a GitHub release of it.
 
 ## The service
 
