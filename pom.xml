@@ -4,7 +4,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.modcron</groupId>
   <artifactId>modcron-nodes-microsoft</artifactId>
-  <version>0.4.0</version>
+  <version>0.4.1-SNAPSHOT</version>
   <name>Modcron Microsoft 365 nodes</name>
   <description>Microsoft 365 nodes (Microsoft Graph over REST) as a Modcron plugin jar.</description>
 
