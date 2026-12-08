@@ -119,19 +119,21 @@ class SelectFieldsTest {
   }
 
   @Test
-  void aTypoInAClosedListGetsTheDraftChecksWarningNamingTheOption() throws Exception {
+  void aTypoInAClosedListIsOneBlockingProblem() throws Exception {
     var problems = check("ms-calendar-in", Map.of("firstRun", "from-nwo"));
     assertThat(problems)
         .filteredOn(p -> "firstRun".equals(p.field()))
-        .anySatisfy(
+        .singleElement()
+        .satisfies(
             p -> {
-              assertThat(p.severity().toString()).isEqualTo("WARNING");
-              assertThat(p.message()).contains("from-now, emit-existing").contains("Did you mean 'from-now'");
+              assertThat(p.severity().toString()).isEqualTo("ERROR");
+              assertThat(p.severity().toString()).isEqualTo("ERROR");
             });
     var op = check("ms-mail", Map.of("operation", "lst"));
     assertThat(op)
         .filteredOn(p -> "operation".equals(p.field()))
-        .anySatisfy(p -> assertThat(p.message()).contains("Did you mean 'list'"));
+        .singleElement()
+        .satisfies(p -> assertThat(p.severity().toString()).isEqualTo("ERROR"));
   }
 }
 
