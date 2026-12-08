@@ -374,7 +374,7 @@ final class DeltaPoller {
       }
     } catch (NodeError e) {
       if (!stopped) { // a wait ended by stop ends the call too: not a failure of the trigger
-        failedUnlessStale(e.getMessage(), e, began);
+        failedUnlessStale(Why.of(e), e, began);
       }
     } catch (ContextFull e) {
       contextFull(e);
@@ -403,7 +403,7 @@ final class DeltaPoller {
     return "Context is full: the trigger's place could not be saved; it stays where it was, and"
         + " the next poll tries again (items already sent are not sent again while the node"
         + " runs). Free room in the context or raise modcron.context.memory. "
-        + e.getMessage();
+        + Why.of(e);
   }
 
   /** The alarm, unless the listener went stale meanwhile (its host then refuses). */
@@ -837,7 +837,7 @@ final class DeltaPoller {
       try {
         roundOnce();
       } catch (AccountChangedInRound e) {
-        host.log().debug(e.getMessage() + "; polling again as the new account");
+        host.log().debug(Why.of(e) + "; polling again as the new account");
         roundOnce();
       }
     } finally {
@@ -867,7 +867,7 @@ final class DeltaPoller {
         // Not saved now (the account id is a little more): the round goes on with it, and the
         // place saved after the first page carries it.
         host.log()
-            .debug("The account of the saved place could not be saved yet: " + e.getMessage());
+            .debug("The account of the saved place could not be saved yet: " + Why.of(e));
       }
       state = adopted;
       host.log().debug("The saved place now belongs to the account " + roundAccount);
@@ -1082,7 +1082,7 @@ final class DeltaPoller {
             // maxpagesize is a hint (drive delta sizes its own pages): which of these is too large
             // cannot be told, and skipping them all would lose the rest. Stuck: the place stays.
             throw new NodeError(
-                e.getMessage()
+                Why.of(e)
                     + ", and Graph gave "
                     + n
                     + " items although asked for one at a time, so the one that is too large"
@@ -1099,7 +1099,7 @@ final class DeltaPoller {
         pageSize = Math.max(1, pageSize / 2);
         host.log()
             .warn(
-                e.getMessage()
+                Why.of(e)
                     + "; asking for the same page again, "
                     + pageSize
                     + (pageSize == 1 ? " item" : " items")

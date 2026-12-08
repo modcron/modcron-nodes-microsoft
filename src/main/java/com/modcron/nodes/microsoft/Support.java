@@ -34,7 +34,7 @@ final class Support {
     try {
       return Path.render(template, in).strip();
     } catch (IllegalArgumentException e) {
-      throw new NodeError("Bad path in a field: " + e.getMessage(), e);
+      throw new NodeError("Bad path in a field: " + Why.of(e), e);
     }
   }
 
@@ -46,7 +46,7 @@ final class Support {
     try {
       return Path.render(template, in);
     } catch (IllegalArgumentException e) {
-      throw new NodeError("Bad path in a field: " + e.getMessage(), e);
+      throw new NodeError("Bad path in a field: " + Why.of(e), e);
     }
   }
 
@@ -77,7 +77,7 @@ final class Support {
       }
       return Path.renderUrlPath(t, in);
     } catch (IllegalArgumentException e) {
-      throw new NodeError("Bad path: " + e.getMessage(), e);
+      throw new NodeError("Bad path: " + Why.of(e), e);
     }
   }
 
@@ -133,7 +133,7 @@ final class Support {
     try {
       return Path.parse(blank(resultPath) ? "payload" : resultPath).write(in, result);
     } catch (IllegalArgumentException e) {
-      throw new NodeError("Cannot write the result: " + e.getMessage(), e);
+      throw new NodeError("Cannot write the result: " + Why.of(e), e);
     }
   }
 

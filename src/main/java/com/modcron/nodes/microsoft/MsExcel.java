@@ -236,7 +236,7 @@ public class MsExcel implements ProcessNode<MsExcel.Config> {
       try {
         v = Path.parse(c.valuesPath()).read(in);
       } catch (IllegalArgumentException e) {
-        throw new NodeError("Bad values path: " + e.getMessage(), e);
+        throw new NodeError("Bad values path: " + Why.of(e), e);
       }
       if (v == null || v.isNull()) {
         throw new NodeError("There are no values at " + c.valuesPath());

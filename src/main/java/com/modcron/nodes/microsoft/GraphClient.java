@@ -321,9 +321,9 @@ final class GraphClient {
                 ? skimBody(response.body())
                 : read(response.body(), limit);
       } catch (IllegalArgumentException e) {
-        throw new NodeError("Invalid address " + url + ": " + e.getMessage(), e);
+        throw new NodeError("Invalid address " + url + ": " + Why.of(e), e);
       } catch (java.net.http.HttpConnectTimeoutException e) {
-        throw new NodeError("Graph could not be reached: " + e.getMessage(), e);
+        throw new NodeError("Graph could not be reached: " + Why.of(e), e);
       } catch (java.net.http.HttpTimeoutException e) {
         throw new NodeError(
             "Graph did not answer within "
@@ -332,13 +332,13 @@ final class GraphClient {
                 + mayHaveBeenCarriedOut(method),
             e);
       } catch (TooLarge e) {
-        throw new AnswerTooLarge("The call to Graph failed: " + e.getMessage(), e);
+        throw new AnswerTooLarge("The call to Graph failed: " + Why.of(e), e);
       } catch (java.net.ConnectException e) {
         // Refused, or the name did not resolve: nothing was sent.
-        throw new NodeError("Graph could not be reached: " + e.getMessage(), e);
+        throw new NodeError("Graph could not be reached: " + Why.of(e), e);
       } catch (IOException e) {
         throw new NodeError(
-            "The call to Graph failed: " + e.getMessage() + mayHaveBeenCarriedOut(method), e);
+            "The call to Graph failed: " + Why.of(e) + mayHaveBeenCarriedOut(method), e);
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
         throw new NodeError("The call to Graph was interrupted", e);
@@ -432,7 +432,7 @@ final class GraphClient {
     GraphException e = error(status, body, h);
     if (status >= 500 && !idempotent(method)) {
       return new GraphException(
-          status, e.code(), e.getMessage() + mayHaveBeenCarriedOut(method), e.requestId());
+          status, e.code(), Why.of(e) + mayHaveBeenCarriedOut(method), e.requestId());
     }
     return e;
   }
@@ -460,9 +460,9 @@ final class GraphClient {
         response = HTTP.send(b.build(), HttpResponse.BodyHandlers.ofInputStream());
         data = read(response.body(), MAX_DOWNLOAD_BYTES);
       } catch (IllegalArgumentException e) {
-        throw new NodeError("Invalid address " + url + ": " + e.getMessage(), e);
+        throw new NodeError("Invalid address " + url + ": " + Why.of(e), e);
       } catch (IOException e) {
-        throw new NodeError("The call to Graph failed: " + e.getMessage(), e);
+        throw new NodeError("The call to Graph failed: " + Why.of(e), e);
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
         throw new NodeError("The call to Graph was interrupted", e);
@@ -517,7 +517,7 @@ final class GraphClient {
       }
       return new Raw(r.statusCode(), Map.of(), data);
     } catch (IOException e) {
-      throw new NodeError("The download failed: " + e.getMessage(), e);
+      throw new NodeError("The download failed: " + Why.of(e), e);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new NodeError("The download was interrupted", e);
