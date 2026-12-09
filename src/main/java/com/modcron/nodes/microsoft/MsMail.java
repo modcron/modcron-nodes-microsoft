@@ -33,7 +33,11 @@ import tools.jackson.databind.node.ObjectNode;
             + " use {{path}}; ids come from a path, so the node chains after Microsoft Mail In or"
             + " another Mail node (the message id defaults to {{payload.id}}). The result is"
             + " written to the result path: the Graph resource for one item, {items, count} for a"
-            + " list, and {ok: true} for an operation that gives nothing back. 'get attachment'"
+            + " list, and {ok: true} for an operation that gives nothing back. Send, send-draft,"
+            + " reply, reply-all and forward answer {ok: true, accepted: true, mailbox, ...,"
+            + " graphStatus}: accepted by Microsoft for sending; a bounce comes later, by mail."
+            + " Send adds the to, cc and bcc counts of what was posted and savedToSentItems;"
+            + " forward the to count; the others the messageId. 'get attachment'"
             + " also adds the file to the message as an attachment. Anything Graph rejects (not"
             + " found, no access, bad request, throttling that does not clear after the retries)"
             + " goes to the error output with the status, Graph's error code and its message, and"
@@ -365,9 +369,16 @@ public class MsMail implements ProcessNode<MsMail.Config> {
         ObjectNode message = message(c, in, true);
         ObjectNode body = GraphClient.object();
         body.set("message", message);
-        body.put("saveToSentItems", !Boolean.FALSE.equals(c.saveToSentItems()));
-        g.post(u + "/sendMail", body);
-        return new Done(Support.ok(), null);
+        boolean save = !Boolean.FALSE.equals(c.saveToSentItems());
+        body.put("saveToSentItems", save);
+        GraphClient.Raw r = g.postForStatus(u + "/sendMail", body);
+        ObjectNode result = accepted(c, in);
+        result.put("to", message.path("toRecipients").size());
+        result.put("cc", message.path("ccRecipients").size());
+        result.put("bcc", message.path("bccRecipients").size());
+        result.put("savedToSentItems", save);
+        result.put("graphStatus", r.status());
+        return new Done(result, null);
       }
       case "create-draft" -> {
         String folder = Support.text(c.folder(), in);
@@ -378,14 +389,19 @@ public class MsMail implements ProcessNode<MsMail.Config> {
         return new Done(g.post(path, message(c, in, true)), null);
       }
       case "send-draft" -> {
-        g.post(u + "/messages/" + id(c, in) + "/send", null);
-        return new Done(Support.ok(), null);
+        String id = Support.required(c.messageId(), in, "message id");
+        GraphClient.Raw r = g.postForStatus(u + "/messages/" + Support.enc(id) + "/send", null);
+        return new Done(accepted(c, in, id).put("graphStatus", r.status()), null);
       }
       case "reply", "reply-all" -> {
         ObjectNode body = GraphClient.object();
         body.put("comment", Support.text(c.body(), in));
-        g.post(u + "/messages/" + id(c, in) + (op.equals("reply") ? "/reply" : "/replyAll"), body);
-        return new Done(Support.ok(), null);
+        String id = Support.required(c.messageId(), in, "message id");
+        GraphClient.Raw r =
+            g.postForStatus(
+                u + "/messages/" + Support.enc(id) + (op.equals("reply") ? "/reply" : "/replyAll"),
+                body);
+        return new Done(accepted(c, in, id).put("graphStatus", r.status()), null);
       }
       case "forward" -> {
         ArrayNode to = Support.recipients("To", c.to(), in);
@@ -395,8 +411,10 @@ public class MsMail implements ProcessNode<MsMail.Config> {
         ObjectNode body = GraphClient.object();
         body.put("comment", Support.text(c.body(), in));
         body.set("toRecipients", to);
-        g.post(u + "/messages/" + id(c, in) + "/forward", body);
-        return new Done(Support.ok(), null);
+        String id = Support.required(c.messageId(), in, "message id");
+        GraphClient.Raw r = g.postForStatus(u + "/messages/" + Support.enc(id) + "/forward", body);
+        ObjectNode result = accepted(c, in, id).put("to", to.size());
+        return new Done(result.put("graphStatus", r.status()), null);
       }
       case "update" -> {
         ObjectNode body = GraphClient.object();
@@ -522,6 +540,26 @@ public class MsMail implements ProcessNode<MsMail.Config> {
       }
       default -> throw new NodeError("Unknown operation: " + op);
     }
+  }
+
+  /**
+   * The start of the answer of a send-like operation: {ok, accepted, mailbox}. Accepted means
+   * Microsoft took the mail for sending (Graph answered 2xx, usually 202); delivery comes after,
+   * and a bounce comes later, by mail. The mailbox is "me" or the address the mail went from.
+   */
+  private static ObjectNode accepted(Config c, Message in) throws NodeError {
+    String box = Support.text(c.mailbox(), in);
+    ObjectNode o = Support.ok();
+    o.put("accepted", true);
+    o.put("mailbox", box.isEmpty() || box.equalsIgnoreCase("me") ? "me" : box);
+    return o;
+  }
+
+  /** {ok, accepted, mailbox, messageId}: send-draft, reply, reply-all, forward. */
+  private static ObjectNode accepted(Config c, Message in, String messageId) throws NodeError {
+    ObjectNode o = accepted(c, in);
+    o.put("messageId", messageId);
+    return o;
   }
 
   private static String id(Config c, Message in) throws NodeError {

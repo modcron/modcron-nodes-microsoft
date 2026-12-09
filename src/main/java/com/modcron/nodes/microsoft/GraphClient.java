@@ -137,6 +137,17 @@ final class GraphClient {
     return call("POST", path, null, null, body);
   }
 
+  /**
+   * A POST whose answer's status the caller reports (a send: Graph answers 202 Accepted with no
+   * body). A success answer that is not JSON is still an error, as for {@link #post}.
+   */
+  Raw postForStatus(String path, JsonNode body) throws GraphException, NodeError {
+    byte[] bytes = body == null ? null : JSON.writeValueAsBytes(body);
+    Raw r = raw("POST", path, null, null, bytes, body == null ? null : "application/json");
+    r.answer();
+    return r;
+  }
+
   JsonNode patch(String path, JsonNode body) throws GraphException, NodeError {
     return call("PATCH", path, null, null, body);
   }

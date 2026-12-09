@@ -377,6 +377,64 @@ class MsMailTest {
   }
 
   @Test
+  void aSendAnswersWhatMicrosoftAcceptedNotJustOk() throws Exception {
+    graph.on("POST", "/me/sendMail", Reply.empty(202));
+    var p =
+        run(
+            config(
+                "send",
+                f -> {
+                  f.to = List.of("a@x.com", "b@x.com");
+                  f.cc = List.of("c@x.com");
+                  f.extra = "{\"bccRecipients\":[{\"emailAddress\":{\"address\":\"d@x.com\"}}]}";
+                }),
+            "{}");
+    assertThat(p.get("ok").asBoolean()).isTrue();
+    assertThat(p.get("accepted").asBoolean()).isTrue();
+    assertThat(p.get("mailbox").asString()).isEqualTo("me");
+    assertThat(p.get("to").asInt()).isEqualTo(2);
+    assertThat(p.get("cc").asInt()).isEqualTo(1);
+    assertThat(p.get("bcc").asInt()).isEqualTo(1); // counted on what was posted
+    assertThat(p.get("savedToSentItems").asBoolean()).isTrue();
+    assertThat(p.get("graphStatus").asInt()).isEqualTo(202);
+
+    graph.on("POST", "/users/shared%40x\\.com/sendMail", Reply.empty(202));
+    var other =
+        run(
+            config(
+                "send",
+                f -> {
+                  f.mailbox = "{{payload.box}}";
+                  f.to = List.of("a@x.com");
+                  f.saveToSentItems = false;
+                }),
+            "{\"box\":\"shared@x.com\"}");
+    assertThat(other.get("mailbox").asString()).isEqualTo("shared@x.com");
+    assertThat(other.get("savedToSentItems").asBoolean()).isFalse();
+    assertThat(other.get("cc").asInt()).isZero();
+  }
+
+  @Test
+  void sendDraftRepliesAndForwardAnswerWhatMicrosoftAccepted() throws Exception {
+    graph.on("POST", "/me/messages/m1/send", Reply.empty(202));
+    graph.on("POST", "/me/messages/m1/reply", Reply.empty(202));
+    graph.on("POST", "/me/messages/m1/replyAll", Reply.empty(202));
+    graph.on("POST", "/me/messages/m1/forward", Reply.empty(202));
+    for (String op : List.of("send-draft", "reply", "reply-all", "forward")) {
+      var p = run(config(op, f -> f.to = List.of("z@x.com", "y@x.com")), "{\"id\":\"m1\"}");
+      assertThat(p.get("ok").asBoolean()).as(op).isTrue();
+      assertThat(p.get("accepted").asBoolean()).as(op).isTrue();
+      assertThat(p.get("mailbox").asString()).as(op).isEqualTo("me");
+      assertThat(p.get("messageId").asString()).as(op).isEqualTo("m1");
+      assertThat(p.get("graphStatus").asInt()).as(op).isEqualTo(202);
+      // Only forward names its recipients; the others go to whom the message says.
+      assertThat(p.has("to")).as(op).isEqualTo(op.equals("forward"));
+    }
+    var fwd = run(config("forward", f -> f.to = List.of("z@x.com", "y@x.com")), "{\"id\":\"m1\"}");
+    assertThat(fwd.get("to").asInt()).isEqualTo(2);
+  }
+
+  @Test
   void sendTakesRecipientsGivenInExtraFields() throws Exception {
     graph.on("POST", "/me/sendMail", Reply.empty(202));
     var c =
