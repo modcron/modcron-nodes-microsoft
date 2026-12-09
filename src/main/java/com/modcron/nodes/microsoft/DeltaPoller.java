@@ -814,6 +814,11 @@ final class DeltaPoller {
     public synchronized void invalidate() {
       renew = true;
     }
+
+    @Override
+    public boolean mayRenewForAccessDenied() {
+      return true;
+    }
   }
 
   /**

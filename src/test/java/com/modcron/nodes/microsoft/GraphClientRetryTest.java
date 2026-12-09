@@ -124,6 +124,88 @@ class GraphClientRetryTest {
         .isInstanceOfSatisfying(GraphException.class, e -> assertThat(e.status()).isEqualTo(404));
   }
 
+  /** A token source that hands out tok1, tok2, ... and counts what it is asked. */
+  static final class CountingTokens implements TokenSource {
+    final AtomicInteger asked = new AtomicInteger();
+    final AtomicInteger invalidated = new AtomicInteger();
+    final boolean renewsForAccess;
+
+    CountingTokens(boolean renewsForAccess) {
+      this.renewsForAccess = renewsForAccess;
+    }
+
+    @Override
+    public String accessToken() {
+      return "tok" + asked.incrementAndGet();
+    }
+
+    @Override
+    public void invalidate() {
+      invalidated.incrementAndGet();
+    }
+
+    @Override
+    public boolean mayRenewForAccessDenied() {
+      return renewsForAccess;
+    }
+  }
+
+  private GraphClient client(TokenSource t) {
+    return new GraphClient(graph.base(), t, Duration.ofSeconds(5), 5, waits::add);
+  }
+
+  @Test
+  void a403IsNotSentAgainForAProcessingNode() {
+    for (String method : List.of("POST", "GET", "PATCH", "DELETE")) {
+      AtomicInteger n = failOnce(method, "/me/x" + method, 403);
+      CountingTokens t = new CountingTokens(false);
+      assertThatThrownBy(() -> client(t).call(method, "/me/x" + method, null, null, null))
+          .as(method)
+          .isInstanceOfSatisfying(GraphException.class, e -> assertThat(e.status()).isEqualTo(403));
+      assertThat(n.get()).as(method).isEqualTo(1);
+      assertThat(t.asked.get()).as(method).isEqualTo(1);
+    }
+    assertThat(waits).isEmpty();
+  }
+
+  @Test
+  void aSendThatGot403IsSentOnce() {
+    AtomicInteger n = failOnce("POST", "/me/sendMail", 403);
+    assertThatThrownBy(() -> g.post("/me/sendMail", GraphClient.object()))
+        .isInstanceOfSatisfying(GraphException.class, e -> assertThat(e.status()).isEqualTo(403));
+    assertThat(n.get()).isEqualTo(1);
+  }
+
+  @Test
+  void a401IsSentOnceMoreWithTheTokenAskedForAgain() throws Exception {
+    AtomicInteger n = failOnce("POST", "/me/sendMail", 401);
+    CountingTokens t = new CountingTokens(false);
+    client(t).post("/me/sendMail", GraphClient.object());
+    assertThat(n.get()).isEqualTo(2);
+    assertThat(t.invalidated.get()).isEqualTo(1);
+    var seen = graph.requests("POST", "/me/sendMail");
+    assertThat(seen.get(0).headers().get("authorization")).isEqualTo("Bearer tok1");
+    assertThat(seen.get(1).headers().get("authorization")).isEqualTo("Bearer tok2");
+  }
+
+  @Test
+  void a401ThatStaysIsAnErrorAfterTheOneMoreTry() {
+    graph.on("POST", "/me/sendMail", Reply.error(401, "InvalidAuthenticationToken", "Expired"));
+    assertThatThrownBy(() -> g.post("/me/sendMail", GraphClient.object()))
+        .isInstanceOfSatisfying(GraphException.class, e -> assertThat(e.status()).isEqualTo(401));
+    assertThat(graph.requests("POST", "/me/sendMail")).hasSize(2);
+  }
+
+  @Test
+  void aTokenSourceThatMayRenewForA403GetsOneMoreTry() throws Exception {
+    // A trigger's round token: after a 403 the server's current token may be another account's.
+    AtomicInteger n = failOnce("GET", "/me/messages/delta", 403);
+    CountingTokens t = new CountingTokens(true);
+    client(t).get("/me/messages/delta", null);
+    assertThat(n.get()).isEqualTo(2);
+    assertThat(t.invalidated.get()).isEqualTo(1);
+  }
+
   @Test
   void theRule() {
     assertThat(GraphClient.retryable("POST", 429)).isTrue();
