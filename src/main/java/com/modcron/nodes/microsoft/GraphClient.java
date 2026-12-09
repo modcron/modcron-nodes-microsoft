@@ -3,6 +3,7 @@ package com.modcron.nodes.microsoft;
 
 import com.modcron.node.NodeError;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -301,7 +302,6 @@ final class GraphClient {
       try {
         HttpRequest.Builder b =
             HttpRequest.newBuilder(URI.create(url))
-                .timeout(timeout)
                 .header("Authorization", "Bearer " + tokens.accessToken())
                 .header("Accept", "application/json");
         if (headers != null) {
@@ -315,15 +315,16 @@ final class GraphClient {
             body == null
                 ? HttpRequest.BodyPublishers.noBody()
                 : HttpRequest.BodyPublishers.ofByteArray(body));
-        response = HTTP.send(b.build(), HttpResponse.BodyHandlers.ofInputStream());
-        data =
-            skim && response.statusCode() / 100 == 2
-                ? skimBody(response.body())
-                : read(response.body(), limit);
+        response = BodyTime.send(HTTP, b.build(), timeout); // the limit bounds the start only
+        InputStream answer = BodyTime.idle(response.body(), timeout);
+        data = skim && response.statusCode() / 100 == 2 ? skimBody(answer) : read(answer, limit);
       } catch (IllegalArgumentException e) {
         throw new NodeError("Invalid address " + url + ": " + Why.of(e), e);
       } catch (java.net.http.HttpConnectTimeoutException e) {
         throw new NodeError("Graph could not be reached: " + Why.of(e), e);
+      } catch (BodyTime.Stalled e) {
+        throw new NodeError(
+            "Graph stopped sending the answer: " + e.getMessage() + mayHaveBeenCarriedOut(method), e);
       } catch (java.net.http.HttpTimeoutException e) {
         throw new NodeError(
             "Graph did not answer within "
@@ -448,7 +449,7 @@ final class GraphClient {
       HttpResponse<java.io.InputStream> response;
       byte[] data;
       try {
-        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url)).timeout(timeout);
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url));
         if (headers != null) {
           headers.forEach(b::header);
         }
@@ -457,8 +458,8 @@ final class GraphClient {
             body == null
                 ? HttpRequest.BodyPublishers.noBody()
                 : HttpRequest.BodyPublishers.ofByteArray(body));
-        response = HTTP.send(b.build(), HttpResponse.BodyHandlers.ofInputStream());
-        data = read(response.body(), MAX_DOWNLOAD_BYTES);
+        response = BodyTime.send(HTTP, b.build(), timeout);
+        data = read(BodyTime.idle(response.body(), timeout), MAX_DOWNLOAD_BYTES);
       } catch (IllegalArgumentException e) {
         throw new NodeError("Invalid address " + url + ": " + Why.of(e), e);
       } catch (IOException e) {
@@ -508,10 +509,8 @@ final class GraphClient {
   private Raw follow(String location) throws GraphException, NodeError {
     try {
       HttpResponse<java.io.InputStream> r =
-          HTTP.send(
-              HttpRequest.newBuilder(URI.create(location)).timeout(timeout).GET().build(),
-              HttpResponse.BodyHandlers.ofInputStream());
-      byte[] data = read(r.body(), MAX_DOWNLOAD_BYTES);
+          BodyTime.send(HTTP, HttpRequest.newBuilder(URI.create(location)).GET().build(), timeout);
+      byte[] data = read(BodyTime.idle(r.body(), timeout), MAX_DOWNLOAD_BYTES);
       if (r.statusCode() < 200 || r.statusCode() >= 300) {
         throw error(r.statusCode(), data, Map.of());
       }
