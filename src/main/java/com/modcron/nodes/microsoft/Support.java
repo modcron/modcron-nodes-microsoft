@@ -189,9 +189,10 @@ final class Support {
   }
 
   /**
-   * Graph recipient objects for the entries of a recipient field such as To (each entry may use
-   * {{path}}). An entry may hold several addresses: it is split at {@code ;} and {@code ,} (not
-   * inside quotes or angle brackets), and one that renders a JSON list is taken element by element.
+   * Graph recipient objects for the entries of a recipient field such as To. An entry written out
+   * may hold several addresses: it is split at {@code ;} and {@code ,} (not inside quotes or angle
+   * brackets). An entry with {{path}} gives one address, or a JSON list of them ({@link
+   * #rendered}).
    * Each part must be one address, {@code a@x.com} or {@code Name <a@x.com>} (the name is sent as
    * the recipient's name); empty parts are left out. A part that is not an address is refused,
    * naming the field and the part, before anything is sent.
@@ -200,7 +201,9 @@ final class Support {
     ArrayNode a = F.arrayNode();
     if (addresses != null) {
       for (String raw : addresses) {
-        for (String part : split(text(raw, in))) {
+        List<String> parts =
+            raw != null && raw.contains("{{") ? rendered(field, raw, text(raw, in)) : split(raw);
+        for (String part : parts) {
           ObjectNode r = recipient(part);
           if (r == null) {
             throw new NodeError(notAnAddress(field, part));
@@ -210,6 +213,52 @@ final class Support {
       }
     }
     return a;
+  }
+
+  /**
+   * The parts of an entry that uses {{path}}, as it renders. Text from a message (a form, a
+   * webhook) is not split: it is one address, or nothing, so it cannot fan out to everyone it
+   * lists. Several come only as a JSON list, each element one address. Text that holds several is
+   * refused, saying to give a list.
+   */
+  static List<String> rendered(String field, String template, String value) throws NodeError {
+    String t = value == null ? "" : value.strip();
+    List<String> parts = new java.util.ArrayList<>();
+    if (t.startsWith("[") && t.endsWith("]")) {
+      JsonNode list = null;
+      try {
+        list = GraphClient.JSON.readTree(t);
+      } catch (RuntimeException notJson) {
+        // Not a JSON list: one address, as text.
+      }
+      if (list != null && list.isArray()) {
+        for (JsonNode e : list) {
+          if (e.isString()) {
+            if (!e.asString().isBlank()) {
+              parts.add(e.asString().strip());
+            }
+          } else if (!e.isNull()) {
+            parts.add(e.toString()); // refused as not an address, by its JSON
+          }
+        }
+        return parts;
+      }
+    }
+    if (t.isEmpty()) {
+      return parts;
+    }
+    List<String> pieces = split(t);
+    if (recipient(t) == null && !(pieces.size() == 1 && pieces.getFirst().equals(t))) {
+      List<String> paths = Path.templatePaths(template);
+      throw new NodeError(
+          "'"
+              + field
+              + "' from "
+              + (paths.isEmpty() ? template.strip() : String.join(", ", paths))
+              + " holds more than one address: give a list to send to several");
+    }
+    parts.add(t);
+    return parts;
   }
 
   /**

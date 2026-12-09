@@ -179,10 +179,10 @@ public class MsMail implements ProcessNode<MsMail.Config> {
               templates = true,
               help =
                   "Recipient addresses (send, forward, create-draft): a@example.com or Name"
-                      + " <a@example.com>. An entry may hold several, separated by ; or a comma,"
-                      + " and a {{path}} may give a list; each becomes its own recipient. A part"
-                      + " that is not an address (no @, or two with only a space between) is"
-                      + " refused, not sent.")
+                      + " <a@example.com>. An entry written out may hold several, separated by ;"
+                      + " or a comma; each becomes its own recipient. An entry with {{path}} gives"
+                      + " one address: to send to several from a message, give a list. Anything"
+                      + " that is not an address is refused, not sent.")
           List<String> to,
       @Field(
               label = "Cc",

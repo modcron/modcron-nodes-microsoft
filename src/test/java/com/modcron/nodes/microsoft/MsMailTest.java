@@ -288,7 +288,7 @@ class MsMailTest {
               f.cc = List.of("{{payload.one}}");
               f.bcc = List.of("f@x.com;g@x.com");
             });
-    var p = run(c, "{\"list\":[\"h@x.com\",\"Ian <i@x.com>\"],\"one\":\"j@x.com, k@x.com\"}");
+    var p = run(c, "{\"list\":[\"h@x.com\",\"Ian <i@x.com>\"],\"one\":\"j@x.com\"}");
     var msg = graph.requests("POST", "/me/sendMail").getFirst().body().get("message");
     List<String> to = new java.util.ArrayList<>();
     msg.get("toRecipients").forEach(r -> to.add(r.get("emailAddress").get("address").asString()));
@@ -307,10 +307,10 @@ class MsMailTest {
         .isEqualTo("Doe, Ann");
     assertThat(msg.get("toRecipients").get(8).get("emailAddress").get("name").asString())
         .isEqualTo("Ian");
-    assertThat(msg.get("ccRecipients")).hasSize(2);
+    assertThat(msg.get("ccRecipients")).hasSize(1);
     assertThat(msg.get("bccRecipients")).hasSize(2);
     assertThat(p.get("to").asInt()).isEqualTo(9);
-    assertThat(p.get("cc").asInt()).isEqualTo(2);
+    assertThat(p.get("cc").asInt()).isEqualTo(1);
     // Forward and create-draft split the same way.
     run(config("forward", f -> f.to = List.of("a@x.com; b@y.com")), "{\"id\":\"m1\"}");
     assertThat(
@@ -319,6 +319,46 @@ class MsMailTest {
     run(config("create-draft", f -> f.to = List.of("a@x.com, b@y.com")), "{}");
     assertThat(graph.requests("POST", "/me/messages").getFirst().body().get("toRecipients"))
         .hasSize(2);
+  }
+
+  @Test
+  void aPathThatRendersTextGivesOneAddressNotSeveral() {
+    // Text from a message (a form, a webhook) must not fan out to everyone it lists.
+    graph.on("POST", "/me/sendMail", Reply.empty(202));
+    for (String value :
+        List.of("a@x.com, b@y.com", "a@x.com; b@y.com", "a@x.com;", "Pat <p@x.com>, b@y.com")) {
+      for (String field : List.of("to", "cc", "bcc")) {
+        var c =
+            config(
+                "send",
+                f -> {
+                  f.to = List.of(field.equals("to") ? "{{payload.v}}" : "ok@x.com");
+                  if (field.equals("cc")) {
+                    f.cc = List.of("{{payload.v}}");
+                  }
+                  if (field.equals("bcc")) {
+                    f.bcc = List.of("{{payload.v}}");
+                  }
+                });
+        String payload = "{\"v\":" + GraphClient.JSON.writeValueAsString(value) + "}";
+        assertThatThrownBy(() -> run(c, payload))
+            .as(field + " " + value)
+            .isInstanceOf(NodeError.class)
+            .hasMessage(
+                "'"
+                    + (field.equals("to") ? "To" : field.equals("cc") ? "Cc" : "Bcc")
+                    + "' from payload.v holds more than one address: give a list to send to"
+                    + " several");
+      }
+    }
+    // Each element of a rendered list is one address too.
+    var list = config("send", f -> f.to = List.of("{{payload.v}}"));
+    assertThatThrownBy(() -> run(list, "{\"v\":[\"a@x.com; b@y.com\"]}"))
+        .hasMessageContaining("'a@x.com; b@y.com'");
+    var fwd = config("forward", f -> f.to = List.of("{{payload.v}}"));
+    assertThatThrownBy(() -> run(fwd, "{\"id\":\"m1\",\"v\":\"a@x.com, b@y.com\"}"))
+        .hasMessageContaining("give a list");
+    assertThat(graph.requests("POST", ".*")).isEmpty();
   }
 
   @Test
