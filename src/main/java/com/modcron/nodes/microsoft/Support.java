@@ -190,36 +190,90 @@ final class Support {
 
   /**
    * Graph recipient objects for the entries of a recipient field such as To (each entry may use
-   * {{path}}; one that renders empty is left out). Each entry must be exactly one address, {@code
-   * a@x.com} or {@code Name <a@x.com>} (the name is sent as the recipient's name); anything else,
-   * such as two addresses joined with {@code ;} or {@code ,}, or a rendered list, is refused naming
-   * the field and the entry, before anything is sent.
+   * {{path}}). An entry may hold several addresses: it is split at {@code ;} and {@code ,} (not
+   * inside quotes or angle brackets), and one that renders a JSON list is taken element by element.
+   * Each part must be one address, {@code a@x.com} or {@code Name <a@x.com>} (the name is sent as
+   * the recipient's name); empty parts are left out. A part that is not an address is refused,
+   * naming the field and the part, before anything is sent.
    */
   static ArrayNode recipients(String field, List<String> addresses, Message in) throws NodeError {
     ArrayNode a = F.arrayNode();
     if (addresses != null) {
       for (String raw : addresses) {
-        String entry = text(raw, in);
-        if (entry.isEmpty()) {
-          continue;
+        for (String part : split(text(raw, in))) {
+          ObjectNode r = recipient(part);
+          if (r == null) {
+            throw new NodeError(notAnAddress(field, part));
+          }
+          a.add(r);
         }
-        ObjectNode r = recipient(entry);
-        if (r == null) {
-          throw new NodeError(notOneAddress(field, entry));
-        }
-        a.add(r);
       }
     }
     return a;
   }
 
-  /** The words for an entry of a recipient field that is not exactly one address. */
-  static String notOneAddress(String field, String entry) {
+  /**
+   * The parts of an entry of a recipient field: a JSON list's elements (a {{path}} that renders a
+   * list), each split again, or the text split at {@code ;} and {@code ,} outside quotes and angle
+   * brackets ({@code "Doe, Ann" <a@x.com>} stays one). Stripped; empty parts left out.
+   */
+  static List<String> split(String entry) {
+    List<String> parts = new java.util.ArrayList<>();
+    String t = entry == null ? "" : entry.strip();
+    if (t.startsWith("[") && t.endsWith("]")) {
+      JsonNode list = null;
+      try {
+        list = GraphClient.JSON.readTree(t);
+      } catch (RuntimeException notJson) {
+        // Not a JSON list: split as text.
+      }
+      if (list != null && list.isArray()) {
+        for (JsonNode e : list) {
+          if (e.isString()) {
+            parts.addAll(split(e.asString()));
+          } else if (!e.isNull()) {
+            parts.add(e.toString()); // refused as not an address, by its JSON
+          }
+        }
+        return parts;
+      }
+    }
+    StringBuilder part = new StringBuilder();
+    boolean quoted = false;
+    boolean angled = false;
+    for (int i = 0; i < t.length(); i++) {
+      char ch = t.charAt(i);
+      if (ch == '"' && !angled) {
+        quoted = !quoted;
+      } else if (ch == '<' && !quoted) {
+        angled = true;
+      } else if (ch == '>' && !quoted) {
+        angled = false;
+      } else if ((ch == ';' || ch == ',') && !quoted && !angled) {
+        addPart(parts, part);
+        continue;
+      }
+      part.append(ch);
+    }
+    addPart(parts, part);
+    return parts;
+  }
+
+  private static void addPart(List<String> parts, StringBuilder part) {
+    String p = part.toString().strip();
+    if (!p.isEmpty()) {
+      parts.add(p);
+    }
+    part.setLength(0);
+  }
+
+  /** The words for a part of a recipient field that is not an address. */
+  static String notAnAddress(String field, String part) {
     return field
-        + " entry '"
-        + entry
-        + "' is not one address: give each address as its own entry, as a@example.com or"
-        + " Name <a@example.com>";
+        + ": '"
+        + part
+        + "' is not an address: give addresses as a@example.com or Name <a@example.com>,"
+        + " several in one entry separated by ; or a comma";
   }
 
   /** A name before an address in angle brackets: {@code Name <a@x.com>}, the name optional. */
@@ -251,11 +305,10 @@ final class Support {
       name = m.group(1).strip();
       if (name.length() >= 2 && name.startsWith("\"") && name.endsWith("\"")) {
         name = name.substring(1, name.length() - 1).strip();
+      } else if (name.contains("@") || name.contains("\"")) {
+        return null; // an address (or a stray quote) before this one, not a name
       }
       address = m.group(2).strip();
-      if (name.contains("@") || name.contains(";")) {
-        return null; // another address before this one, not a name
-      }
     }
     if (!isOneAddress(address)) {
       return null;

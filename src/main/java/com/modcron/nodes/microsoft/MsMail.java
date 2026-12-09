@@ -178,9 +178,10 @@ public class MsMail implements ProcessNode<MsMail.Config> {
               showWhen = "operation=send|forward|create-draft",
               templates = true,
               help =
-                  "Recipient addresses (send, forward, create-draft), one per entry: a@example.com"
-                      + " or Name <a@example.com>. Each may use {{path}}. An entry that is not"
-                      + " exactly one address (two joined with ; or a comma, a list, no @) is"
+                  "Recipient addresses (send, forward, create-draft): a@example.com or Name"
+                      + " <a@example.com>. An entry may hold several, separated by ; or a comma,"
+                      + " and a {{path}} may give a list; each becomes its own recipient. A part"
+                      + " that is not an address (no @, or two with only a space between) is"
                       + " refused, not sent.")
           List<String> to,
       @Field(
@@ -188,9 +189,7 @@ public class MsMail implements ProcessNode<MsMail.Config> {
               kind = FieldKind.LIST,
               showWhen = "operation=send|create-draft",
               templates = true,
-              help =
-                  "Addresses to copy (send, create-draft), one per entry, as in To. Each may use"
-                      + " {{path}}.")
+              help = "Addresses to copy (send, create-draft), as in To. Each may use {{path}}.")
           List<String> cc,
       @Field(
               label = "Bcc",
@@ -198,8 +197,8 @@ public class MsMail implements ProcessNode<MsMail.Config> {
               showWhen = "operation=send|create-draft",
               templates = true,
               help =
-                  "Addresses to copy in secret (send, create-draft), one per entry, as in To. Each"
-                      + " may use {{path}}.")
+                  "Addresses to copy in secret (send, create-draft), as in To. Each may use"
+                      + " {{path}}.")
           List<String> bcc,
       @Field(
               label = "Subject",
@@ -673,7 +672,7 @@ public class MsMail implements ProcessNode<MsMail.Config> {
   }
 
   /**
-   * The draft check of a recipient field: an entry with no {{path}} must be exactly one address
+   * The draft check of a recipient field: each part of an entry with no {{path}} must be an address
    * (one with a path is checked at run time, as it renders).
    */
   private static void checkEntries(String field, List<String> entries, List<Problem> problems) {
@@ -685,8 +684,10 @@ public class MsMail implements ProcessNode<MsMail.Config> {
       if (e == null || e.isBlank() || e.contains("{{")) {
         continue;
       }
-      if (Support.recipient(e) == null) {
-        problems.add(Problem.error(field, Support.notOneAddress(label, e.strip())));
+      for (String part : Support.split(e)) {
+        if (Support.recipient(part) == null) {
+          problems.add(Problem.error(field, Support.notAnAddress(label, part)));
+        }
       }
     }
   }
