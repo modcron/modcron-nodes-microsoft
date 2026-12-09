@@ -221,6 +221,49 @@ class MsMailTest {
   }
 
   @Test
+  void sendRefusesExtraFieldsThatLeaveNoAddressToSendTo() {
+    graph.on("POST", "/me/sendMail", Reply.empty(202));
+    for (String extra :
+        List.of(
+            "{\"toRecipients\":[]}",
+            "{\"toRecipients\":null}",
+            "{\"toRecipients\":\"a@x.com\"}",
+            "{\"toRecipients\":[],\"ccRecipients\":[],\"bccRecipients\":[]}")) {
+      var c =
+          config(
+              "send",
+              f -> {
+                f.to = List.of("a@x.com");
+                f.extra = extra;
+              });
+      assertThatThrownBy(() -> run(c, "{}"))
+          .as(extra)
+          .isInstanceOf(NodeError.class)
+          .hasMessageContaining("no address to send to")
+          .hasMessageContaining("Extra fields");
+    }
+    assertThat(graph.requests("POST", "/me/sendMail")).isEmpty();
+  }
+
+  @Test
+  void sendTakesRecipientsGivenInExtraFields() throws Exception {
+    graph.on("POST", "/me/sendMail", Reply.empty(202));
+    var c =
+        config(
+            "send",
+            f -> {
+              f.to = List.of("a@x.com");
+              f.extra =
+                  "{\"toRecipients\":[{\"emailAddress\":{\"address\":\"b@x.com\",\"name\":\"B\"}}]}";
+            });
+    assertThat(run(c, "{}").get("ok").asBoolean()).isTrue();
+    var to =
+        graph.requests("POST", "/me/sendMail").getFirst().body().get("message").get("toRecipients");
+    assertThat(to).hasSize(1);
+    assertThat(to.get(0).get("emailAddress").get("address").asString()).isEqualTo("b@x.com");
+  }
+
+  @Test
   void repliesRepliesToAllAndForwards() throws Exception {
     graph.on("POST", "/me/messages/m1/reply", Reply.empty(202));
     graph.on("POST", "/me/messages/m1/replyAll", Reply.empty(202));

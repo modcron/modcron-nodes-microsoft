@@ -287,7 +287,9 @@ public class MsMail implements ProcessNode<MsMail.Config> {
               help =
                   "Optional. A JSON object merged into the message (send, create-draft, update) or"
                       + " the folder (create-folder) that is sent to Graph, for anything this node"
-                      + " has no field for, for example {\"replyTo\": [...]}. May use {{path}}.")
+                      + " has no field for, for example {\"replyTo\": [...]}. May use {{path}}."
+                      + " Its fields win over the node's; a send whose Extra fields leave To"
+                      + " (toRecipients) empty or not a list is refused, not sent.")
           String extra,
       @Field(
               label = "Result path",
@@ -546,7 +548,19 @@ public class MsMail implements ProcessNode<MsMail.Config> {
         m.set("attachments", attachments);
       }
     }
-    return Support.merge(m, Support.jsonObject(c.extra(), in, "Extra fields"));
+    Support.merge(m, Support.jsonObject(c.extra(), in, "Extra fields"));
+    // Extra fields are merged after the To check above, so they could replace To with nothing.
+    JsonNode merged = m.get("toRecipients");
+    if (c.operation() != null
+        && c.operation().equals("send")
+        && (merged == null || !merged.isArray() || merged.isEmpty())) {
+      throw new NodeError(
+          "There is no address to send to: Extra fields replace To (toRecipients) with "
+              + (merged == null || merged.isNull()
+                  ? "nothing"
+                  : merged.isArray() ? "an empty list" : "something that is not a list"));
+    }
+    return m;
   }
 
   /** Graph file attachments built from the incoming message's attachments. */
