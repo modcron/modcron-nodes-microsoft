@@ -173,21 +173,29 @@ public class MsMail implements ProcessNode<MsMail.Config> {
               kind = FieldKind.LIST,
               showWhen = "operation=send|forward|create-draft",
               templates = true,
-              help = "Recipient addresses (send, forward, create-draft). Each may use {{path}}.")
+              help =
+                  "Recipient addresses (send, forward, create-draft), one per entry: a@example.com"
+                      + " or Name <a@example.com>. Each may use {{path}}. An entry that is not"
+                      + " exactly one address (two joined with ; or a comma, a list, no @) is"
+                      + " refused, not sent.")
           List<String> to,
       @Field(
               label = "Cc",
               kind = FieldKind.LIST,
               showWhen = "operation=send|create-draft",
               templates = true,
-              help = "Addresses to copy (send, create-draft). Each may use {{path}}.")
+              help =
+                  "Addresses to copy (send, create-draft), one per entry, as in To. Each may use"
+                      + " {{path}}.")
           List<String> cc,
       @Field(
               label = "Bcc",
               kind = FieldKind.LIST,
               showWhen = "operation=send|create-draft",
               templates = true,
-              help = "Addresses to copy in secret (send, create-draft). Each may use {{path}}.")
+              help =
+                  "Addresses to copy in secret (send, create-draft), one per entry, as in To. Each"
+                      + " may use {{path}}.")
           List<String> bcc,
       @Field(
               label = "Subject",
@@ -289,7 +297,8 @@ public class MsMail implements ProcessNode<MsMail.Config> {
                       + " the folder (create-folder) that is sent to Graph, for anything this node"
                       + " has no field for, for example {\"replyTo\": [...]}. May use {{path}}."
                       + " Its fields win over the node's; a send whose Extra fields leave To"
-                      + " (toRecipients) empty or not a list is refused, not sent.")
+                      + " (toRecipients) empty or not a list, or give a recipient that is not one"
+                      + " address, is refused, not sent.")
           String extra,
       @Field(
               label = "Result path",
@@ -379,7 +388,7 @@ public class MsMail implements ProcessNode<MsMail.Config> {
         return new Done(Support.ok(), null);
       }
       case "forward" -> {
-        ArrayNode to = Support.recipients(c.to(), in);
+        ArrayNode to = Support.recipients("To", c.to(), in);
         if (to.isEmpty()) {
           throw new NodeError("There is no address to forward to");
         }
@@ -532,13 +541,13 @@ public class MsMail implements ProcessNode<MsMail.Config> {
     ObjectNode body = m.putObject("body");
     body.put("contentType", "html".equals(c.bodyType()) ? "html" : "text");
     body.put("content", Support.render(c.body(), in));
-    ArrayNode to = Support.recipients(c.to(), in);
+    ArrayNode to = Support.recipients("To", c.to(), in);
     if (to.isEmpty() && c.operation() != null && c.operation().equals("send")) {
       throw new NodeError("There is no address to send to");
     }
     m.set("toRecipients", to);
-    m.set("ccRecipients", Support.recipients(c.cc(), in));
-    m.set("bccRecipients", Support.recipients(c.bcc(), in));
+    m.set("ccRecipients", Support.recipients("Cc", c.cc(), in));
+    m.set("bccRecipients", Support.recipients("Bcc", c.bcc(), in));
     if (!Support.blank(c.importance()) && !c.importance().equals("unchanged")) {
       m.put("importance", c.importance());
     }
@@ -549,18 +558,46 @@ public class MsMail implements ProcessNode<MsMail.Config> {
       }
     }
     Support.merge(m, Support.jsonObject(c.extra(), in, "Extra fields"));
-    // Extra fields are merged after the To check above, so they could replace To with nothing.
-    JsonNode merged = m.get("toRecipients");
-    if (c.operation() != null
-        && c.operation().equals("send")
-        && (merged == null || !merged.isArray() || merged.isEmpty())) {
-      throw new NodeError(
-          "There is no address to send to: Extra fields replace To (toRecipients) with "
-              + (merged == null || merged.isNull()
-                  ? "nothing"
-                  : merged.isArray() ? "an empty list" : "something that is not a list"));
+    if ("send".equals(c.operation())) {
+      checkMergedRecipients(m);
     }
     return m;
+  }
+
+  /**
+   * For send, after Extra fields are merged (they win over the node's fields, so they could replace
+   * To with nothing): To must still be a non-empty list, Cc and Bcc lists if present, and every
+   * recipient one address. Refused in words before anything is sent.
+   */
+  private static void checkMergedRecipients(ObjectNode m) throws NodeError {
+    JsonNode to = m.get("toRecipients");
+    if (to == null || !to.isArray() || to.isEmpty()) {
+      throw new NodeError(
+          "There is no address to send to: Extra fields replace To (toRecipients) with "
+              + (to == null || to.isNull()
+                  ? "nothing"
+                  : to.isArray() ? "an empty list" : "something that is not a list"));
+    }
+    for (String list : List.of("toRecipients", "ccRecipients", "bccRecipients")) {
+      JsonNode l = m.get(list);
+      if (l == null) {
+        continue;
+      }
+      if (!l.isArray()) {
+        throw new NodeError("Extra fields give " + list + " as something that is not a list");
+      }
+      for (JsonNode r : l) {
+        JsonNode address = r.path("emailAddress").path("address");
+        if (!address.isString() || !Support.isOneAddress(address.asString().strip())) {
+          throw new NodeError(
+              "Extra fields give a recipient in "
+                  + list
+                  + " that is not one address: "
+                  + r
+                  + "; each needs {\"emailAddress\": {\"address\": \"a@example.com\"}}");
+        }
+      }
+    }
   }
 
   /** Graph file attachments built from the incoming message's attachments. */
@@ -597,6 +634,25 @@ public class MsMail implements ProcessNode<MsMail.Config> {
     return out;
   }
 
+  /**
+   * The draft check of a recipient field: an entry with no {{path}} must be exactly one address
+   * (one with a path is checked at run time, as it renders).
+   */
+  private static void checkEntries(String field, List<String> entries, List<Problem> problems) {
+    if (entries == null) {
+      return;
+    }
+    String label = field.equals("to") ? "To" : field.equals("cc") ? "Cc" : "Bcc";
+    for (String e : entries) {
+      if (e == null || e.isBlank() || e.contains("{{")) {
+        continue;
+      }
+      if (Support.recipient(e) == null) {
+        problems.add(Problem.error(field, Support.notOneAddress(label, e.strip())));
+      }
+    }
+  }
+
   @Override
   public List<Problem> validate(Config c, DraftView draft) {
     List<Problem> problems = new ArrayList<>();
@@ -628,6 +684,13 @@ public class MsMail implements ProcessNode<MsMail.Config> {
     if (List.of("move", "copy").contains(op) && Support.blank(c.destinationFolder())) {
       problems.add(
           Problem.error("destinationFolder", "This operation needs a destination folder."));
+    }
+    if (List.of("send", "forward", "create-draft").contains(op)) {
+      checkEntries("to", c.to(), problems);
+    }
+    if (List.of("send", "create-draft").contains(op)) {
+      checkEntries("cc", c.cc(), problems);
+      checkEntries("bcc", c.bcc(), problems);
     }
     if (op.equals("send") && (c.to() == null || c.to().isEmpty())) {
       problems.add(Problem.error("to", "Send needs at least one address."));

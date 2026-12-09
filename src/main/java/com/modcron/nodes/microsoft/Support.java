@@ -188,18 +188,85 @@ final class Support {
     return body;
   }
 
-  /** Graph recipient objects for addresses (each address may use {{path}}). */
-  static ArrayNode recipients(List<String> addresses, Message in) throws NodeError {
+  /**
+   * Graph recipient objects for the entries of a recipient field such as To (each entry may use
+   * {{path}}; one that renders empty is left out). Each entry must be exactly one address, {@code
+   * a@x.com} or {@code Name <a@x.com>} (the name is sent as the recipient's name); anything else,
+   * such as two addresses joined with {@code ;} or {@code ,}, or a rendered list, is refused naming
+   * the field and the entry, before anything is sent.
+   */
+  static ArrayNode recipients(String field, List<String> addresses, Message in) throws NodeError {
     ArrayNode a = F.arrayNode();
     if (addresses != null) {
       for (String raw : addresses) {
-        String address = text(raw, in);
-        if (!address.isEmpty()) {
-          a.addObject().putObject("emailAddress").put("address", address);
+        String entry = text(raw, in);
+        if (entry.isEmpty()) {
+          continue;
         }
+        ObjectNode r = recipient(entry);
+        if (r == null) {
+          throw new NodeError(notOneAddress(field, entry));
+        }
+        a.add(r);
       }
     }
     return a;
+  }
+
+  /** The words for an entry of a recipient field that is not exactly one address. */
+  static String notOneAddress(String field, String entry) {
+    return field
+        + " entry '"
+        + entry
+        + "' is not one address: give each address as its own entry, as a@example.com or"
+        + " Name <a@example.com>";
+  }
+
+  /** A name before an address in angle brackets: {@code Name <a@x.com>}, the name optional. */
+  private static final java.util.regex.Pattern NAMED =
+      java.util.regex.Pattern.compile("([^<>]*)<([^<>]*)>");
+
+  /**
+   * One address: one {@code @} with text on both sides, and no space, comma, semicolon, quote,
+   * bracket or angle bracket, which would mean several addresses or a name in it.
+   */
+  private static final java.util.regex.Pattern ADDRESS =
+      java.util.regex.Pattern.compile("[^\\s@,;<>\"()\\[\\]]+@[^\\s@,;<>\"()\\[\\]]+");
+
+  /** Whether a text is exactly one address (no name). */
+  static boolean isOneAddress(String s) {
+    return s != null && ADDRESS.matcher(s).matches();
+  }
+
+  /**
+   * The Graph recipient object for one entry, {@code {emailAddress: {address, name?}}}, or null if
+   * the entry is not exactly one address.
+   */
+  static ObjectNode recipient(String entry) {
+    String e = entry.strip();
+    String name = "";
+    String address = e;
+    var m = NAMED.matcher(e);
+    if (m.matches()) {
+      name = m.group(1).strip();
+      if (name.length() >= 2 && name.startsWith("\"") && name.endsWith("\"")) {
+        name = name.substring(1, name.length() - 1).strip();
+      }
+      address = m.group(2).strip();
+      if (name.contains("@") || name.contains(";")) {
+        return null; // another address before this one, not a name
+      }
+    }
+    if (!isOneAddress(address)) {
+      return null;
+    }
+    ObjectNode r = F.objectNode();
+    ObjectNode ea = r.putObject("emailAddress");
+    ea.put("address", address);
+    if (!name.isEmpty()) {
+      ea.put("name", name);
+    }
+    return r;
   }
 
   /** Turns a Graph error into a NodeError with the status, code and message. */

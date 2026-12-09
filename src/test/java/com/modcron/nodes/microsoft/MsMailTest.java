@@ -246,6 +246,137 @@ class MsMailTest {
   }
 
   @Test
+  void sendRefusesRecipientsInExtraFieldsThatAreNotOneAddressEach() {
+    graph.on("POST", "/me/sendMail", Reply.empty(202));
+    for (String extra :
+        List.of(
+            "{\"toRecipients\":[{\"emailAddress\":{\"address\":\"a@x.com; b@y.com\"}}]}",
+            "{\"toRecipients\":[{\"emailAddress\":{}}]}",
+            "{\"toRecipients\":[\"a@x.com\"]}",
+            "{\"ccRecipients\":[{\"emailAddress\":{\"address\":\"nobody\"}}]}",
+            "{\"bccRecipients\":\"b@x.com\"}")) {
+      var c =
+          config(
+              "send",
+              f -> {
+                f.to = List.of("a@x.com");
+                f.extra = extra;
+              });
+      assertThatThrownBy(() -> run(c, "{}"))
+          .as(extra)
+          .isInstanceOf(NodeError.class)
+          .hasMessageContaining("Extra fields");
+    }
+    assertThat(graph.requests("POST", "/me/sendMail")).isEmpty();
+  }
+
+  @Test
+  void anEntryThatIsNotExactlyOneAddressIsRefusedNamingIt() {
+    graph.on("POST", "/me/sendMail", Reply.empty(202));
+    graph.on("POST", "/me/messages", Reply.json(201, "{\"id\":\"d1\"}"));
+    graph.on("POST", "/me/messages/m1/forward", Reply.empty(202));
+    for (String bad :
+        List.of(
+            "a@x.com; b@y.com",
+            "a@x.com, b@y.com",
+            "a@x.com b@y.com",
+            "nobody",
+            "a@b@x.com",
+            "Pat <pat@x.com>, Ann <ann@x.com>",
+            "Pat <pat@x.com; ann@x.com>",
+            "a@x.com; Bob <b@x.com>")) {
+      for (String op : List.of("send", "create-draft")) {
+        var to = config(op, f -> f.to = List.of("ok@x.com", bad));
+        assertThatThrownBy(() -> run(to, "{}"))
+            .as(op + " to " + bad)
+            .isInstanceOf(NodeError.class)
+            .hasMessageContaining("To")
+            .hasMessageContaining("'" + bad + "'")
+            .hasMessageContaining("not one address");
+        var cc =
+            config(
+                op,
+                f -> {
+                  f.to = List.of("ok@x.com");
+                  f.cc = List.of(bad);
+                });
+        assertThatThrownBy(() -> run(cc, "{}")).as(op + " cc " + bad).hasMessageContaining("Cc");
+        var bcc =
+            config(
+                op,
+                f -> {
+                  f.to = List.of("ok@x.com");
+                  f.bcc = List.of(bad);
+                });
+        assertThatThrownBy(() -> run(bcc, "{}")).as(op + " bcc " + bad).hasMessageContaining("Bcc");
+      }
+      var fwd = config("forward", f -> f.to = List.of(bad));
+      assertThatThrownBy(() -> run(fwd, "{\"id\":\"m1\"}"))
+          .as("forward " + bad)
+          .hasMessageContaining("not one address");
+    }
+    // A rendered value is checked as it comes out: a list, or two addresses in one text.
+    var list = config("send", f -> f.to = List.of("{{payload.to}}"));
+    assertThatThrownBy(() -> run(list, "{\"to\":[\"a@x.com\",\"b@y.com\"]}"))
+        .hasMessageContaining("not one address");
+    assertThatThrownBy(() -> run(list, "{\"to\":\"a@x.com;b@y.com\"}"))
+        .hasMessageContaining("'a@x.com;b@y.com'");
+    assertThat(graph.requests("POST", "/me/sendMail")).isEmpty();
+    assertThat(graph.requests("POST", "/me/messages")).isEmpty();
+    assertThat(graph.requests("POST", "/me/messages/m1/forward")).isEmpty();
+  }
+
+  @Test
+  void aNameAndAnAddressAreSentAsTheRecipientsNameAndAddress() throws Exception {
+    graph.on("POST", "/me/sendMail", Reply.empty(202));
+    var c =
+        config(
+            "send",
+            f ->
+                f.to =
+                    List.of(
+                        "Pat Example <pat@x.com>",
+                        "\"Doe, Ann\" <ann@x.com>",
+                        "<bob@x.com>",
+                        " plain@x.com "));
+    run(c, "{}");
+    var to =
+        graph.requests("POST", "/me/sendMail").getFirst().body().get("message").get("toRecipients");
+    assertThat(to).hasSize(4);
+    assertThat(to.get(0).get("emailAddress").get("address").asString()).isEqualTo("pat@x.com");
+    assertThat(to.get(0).get("emailAddress").get("name").asString()).isEqualTo("Pat Example");
+    assertThat(to.get(1).get("emailAddress").get("address").asString()).isEqualTo("ann@x.com");
+    assertThat(to.get(1).get("emailAddress").get("name").asString()).isEqualTo("Doe, Ann");
+    assertThat(to.get(2).get("emailAddress").get("address").asString()).isEqualTo("bob@x.com");
+    assertThat(to.get(2).get("emailAddress").has("name")).isFalse();
+    assertThat(to.get(3).get("emailAddress").get("address").asString()).isEqualTo("plain@x.com");
+    assertThat(to.get(3).get("emailAddress").has("name")).isFalse();
+  }
+
+  @Test
+  void theDraftCheckNamesAnEntryThatIsNotOneAddress() {
+    var draft = TestHost.draft(false, false, Set.of());
+    var problems =
+        node.validate(
+            config(
+                "send",
+                f -> {
+                  f.to = List.of("a@x.com; b@y.com", "{{payload.to}}", "Pat <pat@x.com>");
+                  f.cc = List.of("nobody");
+                  f.bcc = List.of("c@x.com, d@x.com");
+                }),
+            draft);
+    assertThat(problems).hasSize(3);
+    assertThat(problems.get(0).field()).isEqualTo("to");
+    assertThat(problems.get(0).message()).contains("'a@x.com; b@y.com'", "not one address");
+    assertThat(problems.get(1).field()).isEqualTo("cc");
+    assertThat(problems.get(2).field()).isEqualTo("bcc");
+    // Fields the operation does not use are not checked.
+    assertThat(node.validate(config("list", f -> f.cc = List.of("nobody")), draft)).isEmpty();
+    assertThat(node.validate(config("forward", f -> f.to = List.of("x; y")), draft)).hasSize(1);
+  }
+
+  @Test
   void sendTakesRecipientsGivenInExtraFields() throws Exception {
     graph.on("POST", "/me/sendMail", Reply.empty(202));
     var c =
