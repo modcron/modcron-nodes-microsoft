@@ -40,7 +40,7 @@ class GraphClientThreadsTest {
 
   @Test
   void theHttpClientRunsItsWorkOnVirtualThreads() throws Exception {
-    var executor = (ExecutorService) GraphClient.HTTP.executor().orElseThrow();
+    var executor = (ExecutorService) Http.plain().executor().orElseThrow();
     assertThat(executor.submit(() -> Thread.currentThread().isVirtual()).get(5, TimeUnit.SECONDS))
         .isTrue();
   }

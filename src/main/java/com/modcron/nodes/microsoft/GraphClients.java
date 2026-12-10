@@ -86,6 +86,7 @@ final class GraphClients {
     String root =
         beta && base.endsWith("/v1.0") ? base.substring(0, base.length() - 5) + "/beta" : base;
     return new GraphClient(
+        Http.of(host.httpClient()),
         root,
         tokens,
         java.time.Duration.ofSeconds(60),

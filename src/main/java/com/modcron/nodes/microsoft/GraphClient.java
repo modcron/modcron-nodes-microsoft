@@ -86,19 +86,7 @@ final class GraphClient {
     }
   }
 
-  /**
-   * The one HTTP client of the plugin. Its work (answers, body streams) runs on virtual threads,
-   * not on a pool of platform threads that grows with the calls under way: many nodes calling Graph
-   * at once cost no platform thread each. It is a static of this plugin's class, so there is one
-   * per plugin load, never a JDK-wide one: when the plugin is replaced, the client, its selector
-   * thread and its executor go with the old class loader (PluginUnloadTest).
-   */
-  static final HttpClient HTTP =
-      HttpClient.newBuilder()
-          .followRedirects(HttpClient.Redirect.NEVER)
-          .connectTimeout(Duration.ofSeconds(10))
-          .executor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor())
-          .build();
+  private final HttpClient http;
 
   private final String base;
   private final TokenSource tokens;
@@ -109,12 +97,14 @@ final class GraphClient {
 
   /** {@code waitLog} gets one line (for the node log) at each wait for a throttled call. */
   GraphClient(
+      HttpClient http,
       String base,
       TokenSource tokens,
       Duration timeout,
       int maxTries,
       Sleeper sleeper,
       java.util.function.Consumer<String> waitLog) {
+    this.http = http;
     this.base = base.endsWith("/") ? base.substring(0, base.length() - 1) : base;
     this.tokens = tokens;
     this.timeout = timeout;
@@ -123,6 +113,18 @@ final class GraphClient {
     this.waitLog = waitLog;
   }
 
+  /** For tests: the JDK's default client, no host. */
+  GraphClient(
+      String base,
+      TokenSource tokens,
+      Duration timeout,
+      int maxTries,
+      Sleeper sleeper,
+      java.util.function.Consumer<String> waitLog) {
+    this(Http.plain(), base, tokens, timeout, maxTries, sleeper, waitLog);
+  }
+
+  /** For tests: the JDK's default client, no host. */
   GraphClient(String base, TokenSource tokens, Duration timeout, int maxTries, Sleeper sleeper) {
     this(base, tokens, timeout, maxTries, sleeper, line -> {});
   }
@@ -332,7 +334,7 @@ final class GraphClient {
             body == null
                 ? HttpRequest.BodyPublishers.noBody()
                 : HttpRequest.BodyPublishers.ofByteArray(body));
-        response = BodyTime.send(HTTP, b.build(), timeout); // the limit bounds the start only
+        response = BodyTime.send(http, b.build(), timeout); // the limit bounds the start only
         InputStream answer = BodyTime.idle(response.body(), timeout);
         data = skim && response.statusCode() / 100 == 2 ? skimBody(answer) : read(answer, limit);
       } catch (IllegalArgumentException e) {
@@ -477,7 +479,7 @@ final class GraphClient {
             body == null
                 ? HttpRequest.BodyPublishers.noBody()
                 : HttpRequest.BodyPublishers.ofByteArray(body));
-        response = BodyTime.send(HTTP, b.build(), timeout);
+        response = BodyTime.send(http, b.build(), timeout);
         data = read(BodyTime.idle(response.body(), timeout), MAX_DOWNLOAD_BYTES);
       } catch (IllegalArgumentException e) {
         throw new NodeError("Invalid address " + url + ": " + Why.of(e), e);
@@ -528,7 +530,7 @@ final class GraphClient {
   private Raw follow(String location) throws GraphException, NodeError {
     try {
       HttpResponse<java.io.InputStream> r =
-          BodyTime.send(HTTP, HttpRequest.newBuilder(URI.create(location)).GET().build(), timeout);
+          BodyTime.send(http, HttpRequest.newBuilder(URI.create(location)).GET().build(), timeout);
       byte[] data = read(BodyTime.idle(r.body(), timeout), MAX_DOWNLOAD_BYTES);
       if (r.statusCode() < 200 || r.statusCode() >= 300) {
         throw error(r.statusCode(), data, Map.of());
