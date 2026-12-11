@@ -65,9 +65,9 @@ public record Microsoft365(
             label = "Client secret",
             kind = FieldKind.SECRET,
             help =
-                "The value of a client secret of that app. It is kept in the secrets store, never"
-                    + " in the configuration. Leave empty for an app registered as a public"
-                    + " client.")
+                "The value of a client secret of that app. It is kept in the server's encrypted"
+                    + " secrets file, never in the configuration. Leave empty for an app registered as a"
+                    + " public client.")
         String clientSecret,
     @Field(
             label = "Scopes",
