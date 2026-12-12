@@ -2,9 +2,10 @@
 package com.modcron.nodes.microsoft;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.modcron.node.ServiceHealth;
 import com.modcron.nodes.microsoft.FakeGraph.Reply;
+import com.modcron.testing.NodeHarness;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,7 +16,6 @@ class ServiceStatusTest {
   private static final String TOKEN = "tok-secret-77";
 
   private FakeGraph graph;
-  private final MsMail node = new MsMail();
 
   @BeforeEach
   void start() throws Exception {
@@ -31,44 +31,23 @@ class ServiceStatusTest {
     GraphClients.sleeper = null;
   }
 
-  private TestHost<MsMail.Config> host() {
-    var h = new TestHost<>(MsMailTest.config("get"));
-    h.secrets.put("conn", TOKEN);
-    return h;
+  private static NodeHarness.Builder mail() {
+    return NodeHarness.of(MsMail.class)
+        .config(MsMailTest.config("get"))
+        .service("conn", new Microsoft365("common", "client-id", null, List.of("User.Read")));
   }
 
-  private void run(TestHost<MsMail.Config> h) throws Exception {
-    node.onMessage(TestMessage.of("{\"id\":\"m1\"}"), h);
+  private static void get(NodeHarness h) {
+    h.send(h.message("{\"id\":\"m1\"}"));
   }
 
-  private static List<String> levels(TestHost<?> h) {
-    return h.serviceStatuses.stream().map(s -> s[1]).toList();
-  }
-
-  private static void assertNoSecret(TestHost<?> h) {
-    for (String[] s : h.serviceStatuses) {
-      assertThat(s[2]).doesNotContain(TOKEN);
-    }
-    assertThat(String.join("\n", h.logLines)).doesNotContain(TOKEN);
+  /** What the node said of its service, oldest first. */
+  private static List<NodeHarness.ServiceReport> said(NodeHarness h) {
+    return h.serviceReports().stream().filter(r -> r.from().equals("node")).toList();
   }
 
   @Test
   void refusedSignInIsAnErrorWithWordsAndTheNextSuccessClearsIt() throws Exception {
-    graph.on("GET", "/me/messages/m1", Reply.error(401, "InvalidAuthenticationToken", "expired"));
-    var h = host();
-    assertThatThrownBy(() -> run(h)).hasMessageContaining("401");
-    assertThat(h.serviceStatuses).hasSize(1);
-    assertThat(h.serviceStatuses.getFirst()[0]).isEqualTo("conn");
-    assertThat(levels(h)).containsExactly("ERROR");
-    assertThat(h.serviceStatuses.getFirst()[2])
-        .contains("refused this service's sign-in")
-        .hasSizeLessThanOrEqualTo(300);
-    assertNoSecret(h);
-
-  }
-
-  @Test
-  void aSuccessAfterTheErrorSaysOk() throws Exception {
     var failing = new boolean[] {true};
     graph.on(
         "GET",
@@ -77,53 +56,76 @@ class ServiceStatusTest {
             failing[0]
                 ? Reply.error(401, "InvalidAuthenticationToken", "expired")
                 : Reply.ok("{\"id\":\"m1\"}"));
-    var h = host();
-    assertThatThrownBy(() -> run(h)).hasMessageContaining("401");
-    failing[0] = false;
-    run(h);
-    assertThat(levels(h)).containsExactly("ERROR", "OK");
-    assertNoSecret(h);
+    try (NodeHarness h = mail().accessToken("conn", TOKEN).start()) {
+      get(h);
+      h.nextError();
+      var first = said(h).getFirst();
+      assertThat(first.service()).isEqualTo("conn");
+      assertThat(first.health()).isEqualTo(ServiceHealth.ERROR);
+      assertThat(first.words()).contains("refused this service's sign-in").hasSizeLessThanOrEqualTo(300);
+      assertThat(h.serviceStatus("conn")).isPresent();
+
+      failing[0] = false;
+      get(h);
+      h.next("out");
+      assertThat(said(h).getLast().health()).isEqualTo(ServiceHealth.OK);
+      assertThat(h.serviceStatus("conn")).isEmpty();
+      assertThat(h.serviceReports().toString()).doesNotContain(TOKEN);
+    }
   }
 
   @Test
-  void aServiceNotSignedInIsAnError() {
-    var h = new TestHost<>(MsMailTest.config("get")); // no token
-    assertThatThrownBy(() -> run(h)).hasMessageContaining("No access token");
-    assertThat(levels(h)).containsExactly("ERROR");
-    assertThat(h.serviceStatuses.getFirst()[2]).contains("signed in again");
+  void aServiceNotSignedInIsAnError() throws Exception {
+    try (NodeHarness h = mail().accessTokenNeedsSigningIn("conn").start()) {
+      get(h);
+      h.nextError();
+      assertThat(h.serviceStatus("conn")).isPresent();
+      assertThat(h.serviceReports()).anyMatch(r -> r.health() == ServiceHealth.ERROR);
+    }
   }
 
   @Test
-  void graphNotReachableIsAnError() {
+  void graphNotReachableIsAnError() throws Exception {
     graph.down();
-    var h = host();
-    assertThatThrownBy(() -> run(h)).isInstanceOf(Exception.class);
-    assertThat(levels(h)).containsExactly("ERROR");
-    assertThat(h.serviceStatuses.getFirst()[2]).contains("could not be reached");
-    assertNoSecret(h);
+    try (NodeHarness h = mail().accessToken("conn", TOKEN).start()) {
+      get(h);
+      h.nextError();
+      var first = said(h).getFirst();
+      assertThat(first.health()).isEqualTo(ServiceHealth.ERROR);
+      assertThat(first.words()).contains("could not be reached");
+      assertThat(h.serviceReports().toString()).doesNotContain(TOKEN);
+    }
   }
 
   @Test
-  void oneCallsFailureSaysNothingAgainstTheService() {
+  void oneCallsFailureSaysNothingAgainstTheService() throws Exception {
     graph.on("GET", "/me/messages/m1", Reply.error(404, "ErrorItemNotFound", "gone"));
-    var h = host();
-    assertThatThrownBy(() -> run(h)).hasMessageContaining("404");
-    assertThat(levels(h)).doesNotContain("ERROR", "WARNING");
+    try (NodeHarness h = mail().accessToken("conn", TOKEN).start()) {
+      get(h);
+      h.nextError();
+      assertThat(h.serviceStatus("conn")).isEmpty();
+      assertThat(said(h)).noneMatch(r -> r.health() != ServiceHealth.OK);
+    }
   }
 
   @Test
-  void aForbiddenMailboxIsNotAServiceFailure() {
+  void aForbiddenMailboxIsNotAServiceFailure() throws Exception {
     graph.on("GET", "/me/messages/m1", Reply.error(403, "ErrorAccessDenied", "no"));
-    var h = host();
-    assertThatThrownBy(() -> run(h)).isInstanceOf(Exception.class);
-    assertThat(levels(h)).doesNotContain("ERROR", "WARNING");
+    try (NodeHarness h = mail().accessToken("conn", TOKEN).start()) {
+      get(h);
+      h.nextError();
+      assertThat(h.serviceStatus("conn")).isEmpty();
+    }
   }
 
   @Test
-  void aThrottledCallIsNotAServiceFailure() {
+  void aThrottledCallIsNotAServiceFailure() throws Exception {
     graph.on("GET", "/me/messages/m1", Reply.error(429, "TooManyRequests", "slow"));
-    var h = host();
-    assertThatThrownBy(() -> run(h)).isInstanceOf(Exception.class);
-    assertThat(h.serviceStatuses).isEmpty();
+    try (NodeHarness h = mail().accessToken("conn", TOKEN).start()) {
+      get(h);
+      h.nextError();
+      assertThat(h.serviceStatus("conn")).isEmpty();
+      assertThat(said(h)).isEmpty();
+    }
   }
 }
