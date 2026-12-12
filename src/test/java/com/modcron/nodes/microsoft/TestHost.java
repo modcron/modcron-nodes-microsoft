@@ -241,6 +241,14 @@ class TestHost<C extends Record> implements TriggerHost<C> {
     return token;
   }
 
+  /** What the node said of its service: {@code service, health, words}, in order. */
+  final List<String[]> serviceStatuses = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+  @Override
+  public void serviceStatus(String service, com.modcron.node.ServiceHealth health, String words) {
+    serviceStatuses.add(new String[] {service, health.name(), words});
+  }
+
   /** When true, {@code fail} records the cause instead of throwing. */
   boolean recordFailures;
 

@@ -82,7 +82,7 @@ final class GraphClients {
   static GraphClient of(
       NodeHost<?> host, String service, boolean beta, GraphClient.Sleeper wait, TokenSource tokens)
       throws NodeError {
-    name(service);
+    String name = name(service);
     String root =
         beta && base.endsWith("/v1.0") ? base.substring(0, base.length() - 5) + "/beta" : base;
     return new GraphClient(
@@ -92,6 +92,30 @@ final class GraphClients {
         java.time.Duration.ofSeconds(60),
         5,
         sleeper != null ? sleeper : wait,
-        host.log()::info);
+        host.log()::info)
+        .reportingTo(reporter(host, name));
+  }
+
+  /** Says how the service is doing to the host, which keeps one line per service. */
+  static GraphClient.ServiceStatus reporter(NodeHost<?> host, String name) {
+    return new GraphClient.ServiceStatus() {
+      @Override
+      public void error(String words) {
+        say(com.modcron.node.ServiceHealth.ERROR, words);
+      }
+
+      @Override
+      public void ok() {
+        say(com.modcron.node.ServiceHealth.OK, "");
+      }
+
+      private void say(com.modcron.node.ServiceHealth health, String words) {
+        try {
+          host.serviceStatus(name, health, words);
+        } catch (IllegalArgumentException e) {
+          // the name is not one of this node's service fields: nothing to say it about
+        }
+      }
+    };
   }
 }

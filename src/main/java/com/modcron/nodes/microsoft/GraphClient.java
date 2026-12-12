@@ -86,6 +86,49 @@ final class GraphClient {
     }
   }
 
+  /**
+   * Where the client says how the service as a whole is doing (see {@link #status}): only what
+   * concerns the service itself, never one call's failure, and never a word of a secret.
+   */
+  interface ServiceStatus {
+    ServiceStatus NONE =
+        new ServiceStatus() {
+          @Override
+          public void error(String words) {}
+
+          @Override
+          public void ok() {}
+        };
+
+    /** The service does not work: its sign-in is refused, or Microsoft cannot be reached. */
+    void error(String words);
+
+    /** Microsoft took the sign-in and answered: the service works. */
+    void ok();
+  }
+
+  static final String SIGN_IN_NEEDED =
+      "Microsoft needs this service signed in again: it has no valid sign-in. Use Sign in on the"
+          + " service.";
+  static final String SIGN_IN_REFUSED =
+      "Microsoft refused this service's sign-in (401), also after asking for a new one. Sign in"
+          + " again.";
+  static final String RENEWAL_UNREACHABLE =
+      "The sign-in could not be renewed: Microsoft's sign-in address could not be reached.";
+  static final String GRAPH_UNREACHABLE =
+      "Microsoft Graph could not be reached from this server.";
+  static final String GRAPH_CERTIFICATE =
+      "An encrypted connection to Microsoft Graph could not be set up (its certificate may not be"
+          + " trusted by this server).";
+
+  private volatile ServiceStatus status = ServiceStatus.NONE;
+
+  /** Says the service's state to {@code to} from now on; returns this client. */
+  GraphClient reportingTo(ServiceStatus to) {
+    this.status = to == null ? ServiceStatus.NONE : to;
+    return this;
+  }
+
   private final HttpClient http;
 
   private final String base;
@@ -339,7 +382,14 @@ final class GraphClient {
         data = skim && response.statusCode() / 100 == 2 ? skimBody(answer) : read(answer, limit);
       } catch (IllegalArgumentException e) {
         throw new NodeError("Invalid address " + url + ": " + Why.of(e), e);
+      } catch (com.modcron.node.NeedsSigningIn e) {
+        status.error(SIGN_IN_NEEDED);
+        throw e;
+      } catch (TokenUnavailable e) {
+        status.error(RENEWAL_UNREACHABLE);
+        throw e;
       } catch (java.net.http.HttpConnectTimeoutException e) {
+        status.error(GRAPH_UNREACHABLE);
         throw new NodeError("Graph could not be reached: " + Why.of(e), e);
       } catch (BodyTime.Stalled e) {
         throw new NodeError(
@@ -355,7 +405,12 @@ final class GraphClient {
         throw new AnswerTooLarge("The call to Graph failed: " + Why.of(e), e);
       } catch (java.net.ConnectException e) {
         // Refused, or the name did not resolve: nothing was sent.
+        status.error(GRAPH_UNREACHABLE);
         throw new NodeError("Graph could not be reached: " + Why.of(e), e);
+      } catch (javax.net.ssl.SSLException e) {
+        status.error(GRAPH_CERTIFICATE);
+        throw new NodeError(
+            "The call to Graph failed: " + Why.of(e) + mayHaveBeenCarriedOut(method), e);
       } catch (IOException e) {
         throw new NodeError(
             "The call to Graph failed: " + Why.of(e) + mayHaveBeenCarriedOut(method), e);
@@ -364,6 +419,9 @@ final class GraphClient {
         throw new NodeError("The call to Graph was interrupted", e);
       }
       int status = response.statusCode();
+      if (status < 500 && status != 401 && status != 429) {
+        this.status.ok(); // Graph took the sign-in and answered (whatever it said of this call)
+      }
       Map<String, String> h = new LinkedHashMap<>();
       response.headers().map().forEach((k, v) -> h.put(k.toLowerCase(), String.join(", ", v)));
       if (status >= 300 && status < 400 && method.equals("GET") && h.containsKey("location")) {
@@ -394,6 +452,9 @@ final class GraphClient {
           throw new NodeError("The call to Graph was interrupted", e);
         }
         continue;
+      }
+      if (status == 401) {
+        this.status.error(SIGN_IN_REFUSED);
       }
       throw error(method, status, data, h);
     }
