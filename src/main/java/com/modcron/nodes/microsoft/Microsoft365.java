@@ -17,6 +17,7 @@ import java.util.List;
     id = "microsoft-365",
     name = "Microsoft 365",
     icon = "brand-windows",
+    actions = Microsoft365Actions.class,
     description =
         "A Microsoft 365 account, signed in through an app you registered yourself in the Azure"
             + " portal (see the plugin's README for the five steps). The Microsoft nodes use it to"
