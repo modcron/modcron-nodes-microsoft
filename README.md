@@ -69,7 +69,7 @@ Nodes use a service of type `microsoft-365`: OAuth 2 authorisation code with PKC
 
 The service type is `microsoft-365` (class `Microsoft365`): tenant (default `common`), application (client) id, client secret (a secret field, kept in the server's encrypted secrets file), and the scopes, which you can trim or extend (the default covers every node here; `offline_access` must stay, and so must `User.Read`, with which the triggers look up the signed-in account). Every node has a Service field to pick one. The nodes ask the engine for an access token (`host.accessToken`); `GraphClients` is the one place that does it.
 
-**Test.** The service has a "Test" action: it asks Graph `GET /me` with the service's current access token and answers "Signed in as <name> (<address>)". If Microsoft refuses the token, or the service is not signed in, it says that signing in is needed again. It only reads: nothing is changed at Microsoft, and no token is put in an answer or a log line. It gives up after 15 seconds.
+**Test.** The service has a "Test" action: it asks Graph `GET /me` with the service's current access token and answers "Signed in as <name> (<address>)". If Microsoft refuses the token, or the service is not signed in, it says that signing in is needed again. It only reads: nothing is changed at Microsoft, and no token is put in an answer or a log line. It gives up after 15 seconds, within the 30 seconds an action is given.
 
 ## Not yet verified against live Microsoft Graph
 
