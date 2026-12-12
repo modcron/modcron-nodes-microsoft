@@ -163,6 +163,36 @@ class Microsoft365TestActionTest {
   }
 
   @Test
+  void aGraphThatStallsInTheBodyIsGivenUpOnInTime() throws Exception {
+    // a stand-in that sends the headers and half of a body, then goes quiet
+    try (var raw = new java.net.ServerSocket(0, 5, java.net.InetAddress.getLoopbackAddress())) {
+      Thread.ofVirtual()
+          .start(
+              () -> {
+                try (var s = raw.accept()) {
+                  s.getInputStream().read(new byte[4096]);
+                  s.getOutputStream()
+                      .write(
+                          ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                                  + "Content-Length: 200\r\n\r\n{\"displayName\":\"Ada")
+                              .getBytes());
+                  s.getOutputStream().flush();
+                  Thread.sleep(5000);
+                } catch (Exception e) {
+                  // the test is over
+                }
+              });
+      long t0 = System.nanoTime();
+      ActionAnswer a =
+          new Microsoft365Actions(
+                  "http://127.0.0.1:" + raw.getLocalPort() + "/v1.0", Duration.ofMillis(700))
+              .test(FakeServiceHost.withToken(TOKEN));
+      assertThat(a.text()).containsAnyOf("did not answer in time", "cut off");
+      assertThat(Duration.ofNanos(System.nanoTime() - t0)).isLessThan(Duration.ofSeconds(3));
+    }
+  }
+
+  @Test
   void anAnswerThatIsNotAnAccountIsSaidInWords() {
     graph.on("GET", "/me", FakeGraph.Reply.ok("<html>please log in</html>"));
     assertThat(run(FakeServiceHost.withToken(TOKEN)).text()).contains("not with an account");
