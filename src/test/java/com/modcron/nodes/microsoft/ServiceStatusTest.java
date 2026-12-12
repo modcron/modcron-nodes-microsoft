@@ -80,7 +80,7 @@ class ServiceStatusTest {
       get(h);
       h.nextError();
       assertThat(h.serviceStatus("conn")).isPresent();
-      assertThat(h.serviceReports()).anyMatch(r -> r.health() == ServiceHealth.ERROR);
+      assertThat(said(h).getFirst().words()).contains("signed in again");
     }
   }
 
