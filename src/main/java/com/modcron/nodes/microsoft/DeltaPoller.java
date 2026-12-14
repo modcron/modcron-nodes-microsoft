@@ -19,7 +19,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Polls a Graph delta query on an interval and emits one message per created or changed item. The
- * place in the delta (the next link while a round is under way, the delta link between rounds) is
+ * place in the delta (the next link while a poll is under way, the delta link between polls) is
  * kept in the node context, after every page, so nothing is missed or repeated across restarts,
  * apart from the page that was being handled when the server stopped.
  *
@@ -32,9 +32,9 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p>The saved place belongs to one account: it is saved with the id of the account the service was
  * signed in as (Graph's {@code /me} id, which does not change when the address does). Before any
- * call that uses the saved place, a round checks that the service is still signed in as that
- * account; if it is not, the place is dropped and the round starts afresh as a first run. A place saved before that (with no account id) adopts the account seen at
- * its first check, quietly, and is kept. Every call of a round is signed with the token the account
+ * call that uses the saved place, a poll checks that the service is still signed in as that
+ * account; if it is not, the place is dropped and the poll starts afresh as a first run. A place saved before that (with no account id) adopts the account seen at
+ * its first check, quietly, and is kept. Every call of a poll is signed with the token the account
  * was checked with ({@code RoundToken}).
  */
 final class DeltaPoller {
@@ -131,8 +131,8 @@ final class DeltaPoller {
 
   /**
    * Node context key: the changes a window renewal sent from the old window (event id and {@code
-   * lastModifiedDateTime}), so the new window's first rounds do not send the same change again.
-   * Removed once a round of the new window after its first run has reached its delta link.
+   * lastModifiedDateTime}), so the new window's first polls do not send the same change again.
+   * Removed once a poll of the new window after its first run has reached its delta link.
    */
   static final String DRAINED_KEY = "delta.drained";
 
@@ -231,7 +231,7 @@ final class DeltaPoller {
 
   private String accountId;
 
-  /** The id of the account of this round, saved with the place. */
+  /** The id of the account of this poll, saved with the place. */
   private String roundAccount;
 
   /** Set when this poll found a different account; raised as the alarm after it works. */
@@ -298,7 +298,7 @@ final class DeltaPoller {
   private volatile Thread polling;
 
   /**
-   * One poll now, triggered by hand: the same round, under the same lock, as a scheduled tick, so
+   * One poll now, triggered by hand: the same poll, under the same lock, as a scheduled tick, so
    * the saved place moves (or stays, on a failure) exactly as it would for a tick. It runs at once,
    * also while waiting out an outage. Unlike a tick, a failure is thrown for the caller, never
    * reported as the trigger failing; the next tick deals with it as usual. A success ends an
@@ -363,7 +363,7 @@ final class DeltaPoller {
       skippedNow.clear();
       round();
       if (stopped) {
-        return; // stopped part-way: the round saved nothing after the stop
+        return; // stopped part-way: the poll saved nothing after the stop
       }
       succeeded(); // clears the alarm
       reportAccountChange(); // and raises it again if this poll found a different account
@@ -702,7 +702,7 @@ final class DeltaPoller {
 
   /**
    * The saved place belongs to another account: it is dropped, with what goes with it, so this
-   * round starts afresh as a first run. One info line now; the alarm names both ids after the poll.
+   * poll starts afresh as a first run. One info line now; the alarm names both ids after the poll.
    */
   private void accountChanged(Context context, String before, String now) {
     context.delete(STATE_KEY);
@@ -757,12 +757,12 @@ final class DeltaPoller {
     return GraphClients.of(host, spec.service(), false, this::pause, t);
   }
 
-  /** The token of the round under way, or null between rounds. */
+  /** The token of the poll under way, or null between polls. */
   private volatile RoundToken roundToken;
 
   /**
    * Thrown by {@link RoundToken} when the current token, asked for after a 401 or 403 part-way
-   * through a round, belongs to another account: the round ends there, saving nothing more.
+   * through a poll, belongs to another account: the poll ends there, saving nothing more.
    */
   static final class AccountChangedInRound extends NodeError {
     private static final long serialVersionUID = 1L;
@@ -773,10 +773,10 @@ final class DeltaPoller {
   }
 
   /**
-   * The one token every call of a round is signed with: the token the account was checked with, so
+   * The one token every call of a poll is signed with: the token the account was checked with, so
    * a place is never read with another account's token. Only after Graph
    * refused it (401 or 403, {@link #invalidate}) is a current token asked for; if that is a
-   * different token, its account is checked first, and a different account ends the round ({@link
+   * different token, its account is checked first, and a different account ends the poll ({@link
    * AccountChangedInRound}).
    */
   private final class RoundToken implements TokenSource {
@@ -833,8 +833,8 @@ final class DeltaPoller {
   }
 
   /**
-   * One round. If the service turns out to be signed in as a different account part-way through (a
-   * new token after a 401 or 403), the round ends there and one more is made at once, which finds
+   * One poll. If the service turns out to be signed in as a different account part-way through (a
+   * new token after a 401 or 403), the poll ends there and one more is made at once, which finds
    * the new account and starts afresh.
    */
   private void round() throws GraphException, NodeError {
@@ -852,7 +852,7 @@ final class DeltaPoller {
 
   private void roundOnce() throws GraphException, NodeError {
     // Before any call that uses the saved place: is it this account's? The token read
-    // here, which the account is checked with, signs every call of the round (RoundToken).
+    // here, which the account is checked with, signs every call of the poll (RoundToken).
     String service = GraphClients.name(spec.service());
     String token = GraphClients.tokens(host, service).accessToken(); // typed
     roundAccount = account(token);
@@ -869,7 +869,7 @@ final class DeltaPoller {
       try {
         context.set(STATE_KEY, adopted);
       } catch (ContextFull e) {
-        // Not saved now (the account id is a little more): the round goes on with it, and the
+        // Not saved now (the account id is a little more): the poll goes on with it, and the
         // place saved after the first page carries it.
         host.log()
             .debug("The account of the saved place could not be saved yet: " + Why.of(e));
@@ -913,8 +913,8 @@ final class DeltaPoller {
       firstRun = state.path("firstRun").asBoolean(false);
       caughtUpAt = instant(state.path("caughtUpAt"));
     }
-    // When this round began: what the delta link at its end is up to date to. Not taken per page,
-    // so a round of many pages or long waits does not claim more than it has seen.
+    // When this poll began: what the delta link at its end is up to date to. Not taken per page,
+    // so a poll of many pages or long waits does not claim more than it has seen.
     java.time.Instant roundStart = host.now();
     int pages = 0;
     boolean restarted = false;
@@ -993,7 +993,7 @@ final class DeltaPoller {
 
   /**
    * Before a window is renewed: reads the old saved place to its delta link and emits what is
-   * waiting there (the changes since the last poll), as an ordinary round would, so the renewal,
+   * waiting there (the changes since the last poll), as an ordinary poll would, so the renewal,
    * whose first run is quiet, does not drop them. Saves after each page with the old start time, so
    * if this fails the next poll goes on draining. A 410 on the old place means there is nothing
    * left to read: logged, and the renewal goes on.
@@ -1062,16 +1062,16 @@ final class DeltaPoller {
   /** Marks an item read by {@link GraphClient#skim}: too large to be read whole. */
   static final String TOO_LARGE = "@modcron.tooLarge";
 
-  /** Items per page asked for in this round; halved when a page is too large to read. */
+  /** Items per page asked for in this poll; halved when a page is too large to read. */
   private int pageSize;
 
   /**
    * One page. If it is larger than the client reads, the same page is asked for again with half as
-   * many items ({@code Prefer: odata.maxpagesize}), down to one, for the rest of the round; the
+   * many items ({@code Prefer: odata.maxpagesize}), down to one, for the rest of the poll; the
    * saved place is the same link, so nothing is skipped. If even one item is too large, it can
    * never be read: that page is read once more as a stream for the item's id and the links only
    * ({@link GraphClient#skim}), the item is skipped visibly (a warn line, and the node's alarm
-   * names it after the poll), and the round goes on past it, as Gmail In does with a mail too
+   * names it after the poll), and the poll goes on past it, as Gmail In does with a mail too
    * large.
    */
   private JsonNode page(GraphClient g, String url, Map<String, String> query)
@@ -1113,7 +1113,7 @@ final class DeltaPoller {
     }
   }
 
-  /** The spec's headers, with the page size of this round. */
+  /** The spec's headers, with the page size of this poll. */
   private Map<String, String> headers() {
     Map<String, String> h = spec.headers();
     if (h == null || pageSize <= 0 || pageSize == pageSize(h)) {

@@ -28,7 +28,7 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>A 401 (Graph refused the token, so nothing was done) is tried once more with the token asked
  * for again ({@link TokenSource#invalidate}). A 403 is not repeated: a token does not give the
  * account a right or permission it lacks, and a send must not go out twice. The one exception is a
- * trigger's round token, for which a 403 may mean the service is now signed in as another account
+ * trigger's poll token, for which a 403 may mean the service is now signed in as another account
  * ({@link TokenSource#mayRenewForAccessDenied}); it gets the same one more try.
  */
 final class GraphClient {
@@ -436,7 +436,7 @@ final class GraphClient {
       if (!refreshed && (status == 401 || (status == 403 && tokens.mayRenewForAccessDenied()))) {
         // Graph refused the token (401; nothing was done): it may have just expired, or the
         // sign-in changed. Ask for a current one and try once more. A 403 only for a trigger's
-        // round token, whose current token may be another account's; never for a send.
+        // poll token, whose current token may be another account's; never for a send.
         refreshed = true;
         tokens.invalidate();
         continue;
