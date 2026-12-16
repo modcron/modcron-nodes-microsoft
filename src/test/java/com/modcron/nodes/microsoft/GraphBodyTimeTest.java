@@ -52,7 +52,7 @@ class GraphBodyTimeTest {
   }
 
   GraphClient client() {
-    return new GraphClient(
+    return TestHttp.graph(
         "http://127.0.0.1:" + server.getAddress().getPort() + "/v1.0",
         () -> "tok",
         Duration.ofSeconds(1),

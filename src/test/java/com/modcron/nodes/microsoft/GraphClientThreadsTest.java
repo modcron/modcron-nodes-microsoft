@@ -40,7 +40,7 @@ class GraphClientThreadsTest {
 
   @Test
   void theHttpClientRunsItsWorkOnVirtualThreads() throws Exception {
-    var executor = (ExecutorService) Http.plain().executor().orElseThrow();
+    var executor = (ExecutorService) TestHttp.plain().executor().orElseThrow();
     assertThat(executor.submit(() -> Thread.currentThread().isVirtual()).get(5, TimeUnit.SECONDS))
         .isTrue();
   }
@@ -72,7 +72,7 @@ class GraphClientThreadsTest {
     server.start();
     try (var callers = Executors.newVirtualThreadPerTaskExecutor()) {
       String base = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1.0";
-      GraphClient g = new GraphClient(base, () -> "tok", Duration.ofSeconds(30), 1, ms -> {});
+      GraphClient g = TestHttp.graph(base, () -> "tok", Duration.ofSeconds(30), 1, ms -> {});
       g.get("/me", null); // the client's own selector thread is started by now
       long before = platformThreads();
       List<Future<?>> calls = new ArrayList<>();

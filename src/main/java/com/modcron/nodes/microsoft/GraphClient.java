@@ -156,22 +156,6 @@ final class GraphClient {
     this.waitLog = waitLog;
   }
 
-  /** For tests: the JDK's default client, no host. */
-  GraphClient(
-      String base,
-      TokenSource tokens,
-      Duration timeout,
-      int maxTries,
-      Sleeper sleeper,
-      java.util.function.Consumer<String> waitLog) {
-    this(Http.plain(), base, tokens, timeout, maxTries, sleeper, waitLog);
-  }
-
-  /** For tests: the JDK's default client, no host. */
-  GraphClient(String base, TokenSource tokens, Duration timeout, int maxTries, Sleeper sleeper) {
-    this(base, tokens, timeout, maxTries, sleeper, line -> {});
-  }
-
   // ---------------------------------------------------------------- simple calls
 
   JsonNode get(String path, Map<String, String> query) throws GraphException, NodeError {

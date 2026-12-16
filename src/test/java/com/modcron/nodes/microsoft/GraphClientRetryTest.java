@@ -22,7 +22,7 @@ class GraphClientRetryTest {
   @BeforeEach
   void start() throws Exception {
     graph = new FakeGraph();
-    g = new GraphClient(graph.base(), () -> "tok", Duration.ofSeconds(5), 5, waits::add);
+    g = TestHttp.graph(graph.base(), () -> "tok", Duration.ofSeconds(5), 5, waits::add);
   }
 
   @AfterEach
@@ -100,7 +100,7 @@ class GraphClientRetryTest {
                 : Reply.error(404, "ErrorItemNotFound", "gone"));
     List<String> lines = new ArrayList<>();
     var client =
-        new GraphClient(
+        TestHttp.graph(
             graph.base(), () -> "tok", Duration.ofSeconds(5), 5, waits::add, lines::add);
     assertThat(client.delete("/me/messages/m1").isEmpty()).isTrue();
     assertThat(n.get()).isEqualTo(2);
@@ -151,7 +151,7 @@ class GraphClientRetryTest {
   }
 
   private GraphClient client(TokenSource t) {
-    return new GraphClient(graph.base(), t, Duration.ofSeconds(5), 5, waits::add);
+    return TestHttp.graph(graph.base(), t, Duration.ofSeconds(5), 5, waits::add);
   }
 
   @Test
@@ -241,7 +241,7 @@ class GraphClientRetryTest {
     server.start();
     try {
       String base = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1.0";
-      var client = new GraphClient(base, () -> "tok", Duration.ofSeconds(5), 5, waits::add);
+      var client = TestHttp.graph(base, () -> "tok", Duration.ofSeconds(5), 5, waits::add);
       assertThatThrownBy(() -> client.post("/me/sendMail", GraphClient.object()))
           .hasMessageContaining("may or may not have been carried out");
       assertThatThrownBy(() -> client.get("/me/messages", null))
@@ -259,7 +259,7 @@ class GraphClientRetryTest {
       port = s.getLocalPort(); // closed again: connections are refused
     }
     var client =
-        new GraphClient(
+        TestHttp.graph(
             "http://127.0.0.1:" + port + "/v1.0",
             () -> "tok",
             Duration.ofSeconds(5),
