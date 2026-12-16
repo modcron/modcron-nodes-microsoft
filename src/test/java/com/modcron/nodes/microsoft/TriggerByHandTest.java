@@ -105,6 +105,25 @@ class TriggerByHandTest {
     assertThat(h.failures).isEmpty();
   }
 
+  /** Polled by hand while the flow is backed up: the caller is told, and the alarm is raised. */
+  @Test
+  void aBackedUpFlowFailsAPollByHandInWords() throws Exception {
+    mailbox();
+    var node = new MsMailIn();
+    var h = host(new MsMailIn.Config("conn", "me", "inbox", 60, "emit-existing", false, null));
+    node.start(h);
+    h.backedUp = "the inbox of Output out is closed for want of memory";
+    assertThatThrownBy(() -> node.trigger(h, null))
+        .isInstanceOf(NodeError.class)
+        .hasMessage("The server is busy: the inbox of Output out is closed for want of memory");
+    assertThat(h.alarm).startsWith("The server is busy (the inbox of Output out");
+    h.backedUp = null;
+    node.trigger(h, null);
+    assertThat(ids(h)).containsExactly("a", "b");
+    assertThat(h.alarm).isNull();
+    assertThat(h.failures).isEmpty();
+  }
+
   @Test
   void aPayloadIsRefused() {
     mailbox();

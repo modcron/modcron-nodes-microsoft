@@ -977,6 +977,81 @@ class MsMailInTest {
     assertThat(h.failures).isEmpty();
   }
 
+  /**
+   * The flow backs up part-way through a page: the poll says so in the log and the alarm, does not
+   * count towards failing, and the page read again once the flow takes messages sends the rest,
+   * none twice, and clears the alarm.
+   */
+  /**
+   * A refusal that comes after the stop (the engine ends a wait for room at a stop with one) is not
+   * a busy flow: no alarm, no line, no failure, nothing sent, and the next start carries on from the
+   * same place.
+   */
+  @Test
+  void aRefusalAfterTheStopRaisesNoAlarm() {
+    savedLinkAnswersPage(
+        "{\"value\":[{\"id\":\"a\"}],\"@odata.deltaLink\":\"" + delta("$deltatoken=2") + "\"}");
+    var h = new TestHost<MsMailIn.Config>(config("from-now", false));
+    h.secrets.put("conn", "tok");
+    h.recordFailures = true;
+    var node = new MsMailIn();
+    node.start(h);
+    tick(h); // first run, quiet: place $deltatoken=1
+    h.beforeRefusal = () -> node.stop(h);
+    h.backedUp = "'t' was stopped while its message waited for room in 'b'; nothing was emitted";
+    tick(h);
+    Thread.interrupted(); // the tick ran on this thread
+    assertThat(h.alarm).isNull();
+    assertThat(h.logLines).noneMatch(l -> l.contains("The server is busy"));
+    assertThat(h.failures).isEmpty();
+    assertThat(h.emitted).isEmpty();
+    h.backedUp = null;
+    h.beforeRefusal = null;
+    new MsMailIn().start(h); // a new start carries on from the saved place
+    tick(h);
+    assertThat(ids(h)).containsExactly("a");
+  }
+
+  @Test
+  void aBackedUpFlowRaisesTheAlarmAndLosesNothing() {
+    savedLinkAnswersPage(
+        "{\"value\":[{\"id\":\"a\"},{\"id\":\"b\"},{\"id\":\"c\"},{\"id\":\"d\"}],"
+            + "\"@odata.deltaLink\":\""
+            + delta("$deltatoken=2")
+            + "\"}");
+    String why = "the inbox of Output out is closed for want of memory";
+    var h =
+        new TestHost<MsMailIn.Config>(config("from-now", false)) {
+          @Override
+          public void emit(String output, Message message) {
+            super.emit(output, message);
+            if (emitted.size() == 2) {
+              backedUp = why; // the flow backs up while the page is being sent
+            }
+          }
+        };
+    h.secrets.put("conn", "tok");
+    h.recordFailures = true;
+    new MsMailIn().start(h);
+    tick(h); // first run, quiet: place $deltatoken=1
+    for (int i = 0; i < DeltaPoller.MAX_FAILURES_IN_A_ROW + 1; i++) {
+      tick(h); // a, b sent; c refused, then refused again on every poll
+    }
+    assertThat(ids(h)).containsExactly("a", "b");
+    String text =
+        "The server is busy ("
+            + why
+            + "): the trigger's place stays where it was, and the next poll tries again";
+    assertThat(h.alarm).isEqualTo(text);
+    assertThat(h.logLines).filteredOn(l -> l.equals("warn: " + text)).hasSize(6);
+    assertThat(h.failures).isEmpty(); // a busy flow never fails the trigger
+    h.backedUp = null;
+    tick(h);
+    assertThat(ids(h)).containsExactly("a", "b", "c", "d");
+    assertThat(h.alarm).isNull();
+    assertThat(h.failures).isEmpty();
+  }
+
   /** After the quiet first run, the saved link answers this page. */
   void savedLinkAnswersPage(String page) {
     graph.on(

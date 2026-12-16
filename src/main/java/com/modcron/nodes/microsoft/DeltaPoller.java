@@ -6,6 +6,7 @@ import com.modcron.node.Context;
 import com.modcron.node.ContextFull;
 import com.modcron.node.Message;
 import com.modcron.node.NodeError;
+import com.modcron.node.Overloaded;
 import com.modcron.node.Registration;
 import com.modcron.node.TriggerDisabled;
 import com.modcron.node.TriggerHost;
@@ -180,7 +181,11 @@ final class DeltaPoller {
           + " names it until the next poll that works. If the node's context is full and the place"
           + " cannot be saved, the alarm says so, the place stays where it was, the poll does not"
           + " count towards the 5, and the next poll tries again; items already sent are not sent"
-          + " again while the node runs.";
+          + " again while the node runs."
+          + " If the flow is backed up, the server makes the poll wait for room or refuses a"
+          + " message; a refusal is told: the alarm says so, the place stays where it was, the poll"
+          + " does not count towards the 5, and the next poll tries again. Either way nothing"
+          + " is lost.";
 
   /** What a switch of account does, for the node descriptions. */
   static final String ACCOUNT_HELP =
@@ -326,6 +331,9 @@ final class DeltaPoller {
       host.log().warn(text + " (triggered by hand)");
       raiseUnlessStale(text);
       throw new NodeError(text, e);
+    } catch (Overloaded e) {
+      busy(e);
+      throw new NodeError("The server is busy: " + Why.of(e), e);
     } finally {
       lock.unlock();
     }
@@ -372,12 +380,36 @@ final class DeltaPoller {
       }
     } catch (ContextFull e) {
       contextFull(e);
+    } catch (Overloaded e) {
+      // Before TriggerDisabled: Overloaded is one. The flow or the memory is short, not stopped.
+      if (!stopped) {
+        busy(e);
+      }
     } catch (TriggerDisabled e) {
       // A disabled trigger refuses; the place is kept and the poll goes on later.
     } finally {
       polling = null;
       lock.unlock();
     }
+  }
+
+  /**
+   * The server refused a message: the flow is backed up or the memory short ({@link Overloaded}).
+   * Like a full context: the alarm names it, the place stays where it was, nothing is counted
+   * towards {@link #MAX_FAILURES_IN_A_ROW}, and the next poll tries again; the next poll that works
+   * clears the alarm. Items the page already sent are remembered ({@link #sentPage}), so none is
+   * sent twice.
+   */
+  private void busy(Overloaded e) {
+    String text = busyText(e);
+    host.log().warn(text);
+    raiseUnlessStale(text);
+  }
+
+  static String busyText(Overloaded e) {
+    return "The server is busy ("
+        + Why.of(e)
+        + "): the trigger's place stays where it was, and the next poll tries again";
   }
 
   /**
