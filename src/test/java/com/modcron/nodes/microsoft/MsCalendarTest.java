@@ -498,6 +498,6 @@ class MsCalendarTest {
             .validate(
                 new MsCalendarIn.Config("", "me", null, -1, 0, 1, "x", null),
                 TestHost.draft(false, false, Set.of()));
-    assertThat(problems).hasSize(5);
+    assertThat(problems).hasSize(4); // the empty service is the server's check, said once there
   }
 }

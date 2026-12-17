@@ -177,7 +177,7 @@ class MsContactsUsersTest {
                 .validate(
                     new MsContactsIn.Config("", "me", null, 1, "x", null),
                     TestHost.draft(false, false, Set.of())))
-        .hasSize(3);
+        .hasSize(2); // the empty service is the server's check, said once there
   }
 
   // ---- Users and groups

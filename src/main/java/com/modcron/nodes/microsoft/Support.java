@@ -385,12 +385,6 @@ final class Support {
     Paths.checkTemplate(field, t, problems);
   }
 
-  static void checkService(String service, DraftView draft, List<Problem> problems) {
-    if (blank(service)) {
-      problems.add(Problem.error("service", "Choose a Microsoft 365 service."));
-    }
-  }
-
   static void checkResultPath(String resultPath, List<Problem> problems) {
     if (!blank(resultPath)) {
       if (!Path.isValid(resultPath)) {

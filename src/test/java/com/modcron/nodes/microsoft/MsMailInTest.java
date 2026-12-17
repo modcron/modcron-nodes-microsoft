@@ -244,7 +244,7 @@ class MsMailInTest {
     new MsMailIn().start(notSignedIn);
     tick(notSignedIn);
     assertThat(notSignedIn.failures).isEmpty();
-    assertThat(notSignedIn.logLines).anyMatch(l -> l.contains("No access token"));
+    assertThat(notSignedIn.logLines).anyMatch(l -> l.contains("Microsoft 365 is not signed in yet: open the service 'conn'"));
 
     var forbidden = new FakeGraph();
     forbidden.on(

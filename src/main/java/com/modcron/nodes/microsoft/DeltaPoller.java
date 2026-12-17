@@ -520,7 +520,9 @@ final class DeltaPoller {
                 + spec.service()
                 + "' may need signing in again, or the signed-in account has no rights to this"
                 + " mailbox, calendar, folder or list"
-            : "The service '" + spec.service() + "' may need signing in again: " + error;
+            : cause instanceof com.modcron.node.NeedsSigningIn
+                ? GraphClients.notSignedIn(spec.service())
+                : "The service '" + spec.service() + "' may need signing in again: " + error;
     host.alarm(why);
     if (signInFailuresInARow < MAX_FAILURES_IN_A_ROW) {
       host.log()
@@ -538,7 +540,8 @@ final class DeltaPoller {
             + signInFailuresInARow
             + " polls in a row: "
             + why
-            + ". Polling has stopped; sign in or fix the rights, then reset or deploy the node";
+            + (cause instanceof com.modcron.node.NeedsSigningIn ? "" : ".")
+            + " Polling has stopped; sign in or fix the rights, then reset or deploy the node";
     host.log().error(text, cause);
     stop();
     host.fail(new IllegalStateException(text, cause));

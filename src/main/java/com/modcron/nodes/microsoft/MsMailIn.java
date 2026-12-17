@@ -224,7 +224,6 @@ public class MsMailIn implements TriggerNode<MsMailIn.Config>, Triggerable<MsMai
   @Override
   public List<Problem> validate(Config c, DraftView draft) {
     List<Problem> problems = new ArrayList<>();
-    Support.checkService(c.service(), draft, problems);
     if (c.intervalSeconds() != null && c.intervalSeconds() < DeltaPoller.MIN_INTERVAL_SECONDS) {
       problems.add(Problem.error("intervalSeconds", "The shortest interval is 5 seconds."));
     }

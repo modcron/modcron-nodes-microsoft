@@ -367,4 +367,12 @@ class AccountChangeTest {
           return Reply.error(401, "InvalidAuthenticationToken", "Expired");
         };
   }
+
+  @Test
+  void aServiceNobodyHasSignedInIsSaidAsANextStepWithNoIdsOfTheServer() {
+    var h = new TestHost<>(config("from-now"));
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> GraphClients.tokens(h, "conn").accessToken())
+        .isInstanceOf(com.modcron.node.NeedsSigningIn.class)
+        .hasMessage("Microsoft 365 is not signed in yet: open the service 'conn' in Settings › Services and press Sign in.");
+  }
 }

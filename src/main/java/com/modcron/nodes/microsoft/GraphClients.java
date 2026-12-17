@@ -56,12 +56,19 @@ final class GraphClients {
    * as it is; any other failure to get one may pass by itself and becomes a {@link
    * TokenUnavailable}, with the same message.
    */
+  /** What a node says of a Microsoft 365 service nobody has signed in (yet, or any more). */
+  static String notSignedIn(String service) {
+    return "Microsoft 365 is not signed in yet: open the service '"
+        + service
+        + "' in Settings › Services and press Sign in.";
+  }
+
   static TokenSource tokens(NodeHost<?> host, String name) {
     return () -> {
       try {
         return host.accessToken(name);
       } catch (com.modcron.node.NeedsSigningIn e) {
-        throw e;
+        throw new com.modcron.node.NeedsSigningIn(e.service(), notSignedIn(name)); // our words, not the server's ids
       } catch (NodeError e) {
         throw new TokenUnavailable(e); // may pass by itself
       }

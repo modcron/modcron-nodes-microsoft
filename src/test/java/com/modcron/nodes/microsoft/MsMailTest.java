@@ -790,7 +790,7 @@ class MsMailTest {
   void aMissingTokenAndBadConfigAreErrors() {
     var h = new TestHost<>(config("get"));
     assertThatThrownBy(() -> node.onMessage(TestMessage.of("{\"id\":\"x\"}"), h))
-        .hasMessageContaining("No access token");
+        .hasMessageContaining("Microsoft 365 is not signed in yet: open the service 'conn'");
     assertThatThrownBy(() -> run(config("nope"), "{}")).hasMessageContaining("Unknown operation");
     assertThatThrownBy(() -> run(config("get", f -> f.resultPath = "tags"), "{\"id\":\"m1\"}"))
         .isInstanceOf(Exception.class);

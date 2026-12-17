@@ -206,7 +206,6 @@ public class MsUsers implements ProcessNode<MsUsers.Config> {
   @Override
   public List<Problem> validate(Config c, DraftView draft) {
     List<Problem> problems = new ArrayList<>();
-    Support.checkService(c.service(), draft, problems);
     if (Support.blank(c.operation()) || !OPERATIONS.contains(c.operation())) {
       problems.add(Problem.error("operation", "Choose an operation."));
       return problems;

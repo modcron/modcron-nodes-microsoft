@@ -257,7 +257,6 @@ public class MsExcel implements ProcessNode<MsExcel.Config> {
   @Override
   public List<Problem> validate(Config c, DraftView draft) {
     List<Problem> problems = new ArrayList<>();
-    Support.checkService(c.service(), draft, problems);
     String op = c.operation();
     if (Support.blank(op) || !OPERATIONS.contains(op)) {
       problems.add(Problem.error("operation", "Choose an operation."));

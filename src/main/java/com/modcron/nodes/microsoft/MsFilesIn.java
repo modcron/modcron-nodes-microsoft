@@ -327,7 +327,6 @@ public class MsFilesIn implements TriggerNode<MsFilesIn.Config>, Triggerable<MsF
   @Override
   public List<Problem> validate(Config c, DraftView draft) {
     List<Problem> problems = new ArrayList<>();
-    Support.checkService(c.service(), draft, problems);
     if (c.driveType() != null && !DriveRef.TYPES.contains(c.driveType())) {
       problems.add(Problem.error("driveType", "Choose me, user, site, group or drive."));
     }

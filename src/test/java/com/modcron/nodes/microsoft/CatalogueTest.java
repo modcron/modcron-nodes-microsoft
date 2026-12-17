@@ -103,4 +103,52 @@ class CatalogueTest {
       }
     }
   }
+
+  /**
+   * An empty service is the server's check ("Choose a Microsoft 365 service." once): no node adds
+   * a line of its own for the same field.
+   */
+  @Test
+  void noNodeSaysAnEmptyServiceAgainInItsDraftCheck() throws Exception {
+    for (Class<?> type : TYPES) {
+      if (type == Microsoft365.class) {
+        continue;
+      }
+      Class<?> config = null;
+      for (Class<?> inner : type.getDeclaredClasses()) {
+        if (inner.getSimpleName().equals("Config")) {
+          config = inner;
+        }
+      }
+      assertThat(config).as(type.getSimpleName() + " has a Config").isNotNull();
+      var parts = config.getRecordComponents();
+      Object[] args = new Object[parts.length];
+      Class<?>[] types = new Class<?>[parts.length];
+      for (int i = 0; i < parts.length; i++) {
+        types[i] = parts[i].getType();
+        args[i] =
+            types[i] == boolean.class
+                ? (Object) false
+                : types[i] == int.class
+                    ? (Object) 0
+                    : types[i] == long.class
+                        ? (Object) 0L
+                        : types[i] == double.class ? (Object) 0.0 : null;
+      }
+      Object cfg = config.getDeclaredConstructor(types).newInstance(args);
+      Object node = type.getDeclaredConstructor().newInstance();
+      @SuppressWarnings("unchecked")
+      List<com.modcron.node.Problem> problems =
+          (List<com.modcron.node.Problem>)
+              java.util.Arrays.stream(type.getMethods())
+                  .filter(m -> m.getName().equals("validate") && m.getParameterCount() == 2)
+                  .findFirst()
+                  .orElseThrow()
+                  .invoke(node, cfg, TestHost.draft(false, false, java.util.Set.of()));
+      assertThat(problems)
+          .as(type.getSimpleName())
+          .noneMatch(p -> p.message().contains("Choose a Microsoft 365 service"))
+          .noneMatch(p -> p.field().equals("service"));
+    }
+  }
 }

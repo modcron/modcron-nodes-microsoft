@@ -121,7 +121,6 @@ public class MsTodoIn implements TriggerNode<MsTodoIn.Config>, Triggerable<MsTod
   @Override
   public List<Problem> validate(Config c, DraftView draft) {
     List<Problem> problems = new ArrayList<>();
-    Support.checkService(c.service(), draft, problems);
     if (Support.blank(c.listId())) {
       problems.add(Problem.error("listId", "A list id is required."));
     }

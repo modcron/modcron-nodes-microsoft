@@ -236,7 +236,6 @@ public class MsGraph implements ProcessNode<MsGraph.Config> {
   @Override
   public List<Problem> validate(Config c, DraftView draft) {
     List<Problem> problems = new ArrayList<>();
-    Support.checkService(c.service(), draft, problems);
     if (Support.blank(c.path())) {
       problems.add(Problem.error("path", "A path is required."));
     }
