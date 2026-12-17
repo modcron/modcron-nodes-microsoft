@@ -116,7 +116,7 @@ final class DeltaPoller {
   /** The shortest interval a trigger may poll at. */
   static final int MIN_INTERVAL_SECONDS = 5;
 
-  /** False in tests, which call the tick themselves. */
+  /** False in tests, which call the tick themselves: the first tick is then an interval on. */
   static volatile boolean immediate = true;
 
   static final String STATE_KEY = "delta";
@@ -161,7 +161,9 @@ final class DeltaPoller {
 
   /** How a delta trigger handles failed polls, for the node descriptions. */
   static final String FAILURES_HELP =
-      " Enabling a poller polls at once and catches up from where it stopped. A trigger has no"
+      " A poller polls at once when the server starts or the flow is deployed. Enabled again, it"
+          + " polls one interval after the enable and catches up from where it stopped. A trigger"
+          + " has no"
           + " error output: a failed poll is written to the node log and tried again. While Graph"
           + " cannot be reached (no connection, a timeout, throttling, any 5xx, an answer that is"
           + " not JSON, as from a captive portal or a proxy) it keeps trying, waiting longer each"
@@ -251,29 +253,19 @@ final class DeltaPoller {
   }
 
   /**
-   * Polls once at once, then on each tick. A restart after a failure polls at once too; the
-   * engine's back-off between trigger restarts keeps that from becoming a storm.
+   * Polls on each tick of the engine's schedule, the first at once: the schedule counts from a last
+   * run one interval ago, so the poll at start is a tick like the others, inside the engine's call
+   * into the node, and what a tick throws the engine reports as the trigger failed. A restart after
+   * a failure polls at once too; the engine's back-off between trigger restarts keeps that from
+   * becoming a storm. After an enable the engine gives the next tick on the schedule's beat, so the
+   * first poll comes one interval later.
    */
   void start() {
     int seconds = Math.max(MIN_INTERVAL_SECONDS, spec.intervalSeconds());
     every = Duration.ofSeconds(seconds);
-    registration.set(host.schedule().every(Duration.ofSeconds(seconds), run -> poll()));
-    if (immediate) {
-      // The engine has no one-off tick, so the poll at start runs on a thread of its own. It is
-      // tracked like a tick's (stop interrupts it), and what it throws is reported as the engine
-      // reports a tick's: the trigger failed.
-      Thread.ofVirtual()
-          .name("ms-poll-start-" + host.node().name())
-          .start(() -> {
-            try {
-              poll();
-            } catch (RuntimeException | Error e) {
-              if (!stopped) {
-                host.fail(e);
-              }
-            }
-          });
-    }
+    // A tick due at once from inside start() waits until start() has returned.
+    registration.set(
+        host.schedule().every(every, immediate ? host.now().minus(every) : null, run -> poll()));
   }
 
   /**
@@ -284,13 +276,15 @@ final class DeltaPoller {
   void stop() {
     stopped = true;
     stopping.countDown();
-    Registration r = registration.getAndSet(null);
-    if (r != null) {
-      r.close();
-    }
+    // The poll first (it may wait for room in an emit), then the schedule. The engine has
+    // closed the schedule before it stops a trigger, so this order is only a precaution.
     Thread t = polling;
     if (t != null && t != Thread.currentThread()) {
       t.interrupt();
+    }
+    Registration r = registration.getAndSet(null);
+    if (r != null) {
+      r.close();
     }
   }
 

@@ -80,8 +80,8 @@ class GraphClientsWaitTest {
   }
 
   /**
-   * The poll at start runs on a thread of its own: a stop interrupts it in the
-   * middle of its Graph call, and it saves, sends and reports nothing afterwards.
+   * The poll at start (a tick due at once; on a server, on a thread of its own): a stop interrupts
+   * it in the middle of its Graph call, and it saves, sends and reports nothing afterwards.
    */
   @Test
   void aStopEndsThePollAtStartPartWayAndItSavesNothing() throws Exception {

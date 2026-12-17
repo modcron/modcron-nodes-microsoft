@@ -227,6 +227,7 @@ class PollerMatrixTest {
               .accessToken(svc, "tok" + n);
       try (NodeHarness h = b.start()) {
         if (DeltaPoller.immediate) {
+          h.advance(Duration.ZERO); // the poll at start: a tick due at once
           awaitPlace(h);
         }
         st.start().set(c.startError());
@@ -276,7 +277,7 @@ class PollerMatrixTest {
     }
   }
 
-  /** Waits until the first run has saved a place (the poll at start runs on its own thread). */
+  /** Waits until the first run has saved a place. */
   static void awaitPlace(NodeHarness h) throws InterruptedException {
     long end = System.nanoTime() + Duration.ofSeconds(10).toNanos();
     while (h.context(Context.Level.NODE).get(DeltaPoller.STATE_KEY) == null
@@ -551,11 +552,12 @@ class PollerMatrixTest {
             .startingAt(T0)
             .accessToken("dis", "tokdis")
             .start()) {
+      h.advance(Duration.ZERO); // the poll at start: a tick due at once
       awaitPlace(h);
       st.delta().set(status(503));
       int ticks = PollTicks.finished();
       h.advance(ADVANCE);
-      PollTicks.awaitFinished(ticks + 1); // its tick, given again if the poll at start ran on
+      PollTicks.awaitFinished(ticks + 1); // its tick, given again if a poll before ran on
       settle(h);
       assertThat(h.alarm()).isNotNull();
       h.disable();
@@ -579,6 +581,51 @@ class PollerMatrixTest {
   }
 
   /**
+   * The poll at start is a tick of the engine's schedule (inside the engine's call into the node),
+   * not a thread of its own: the harness runs a tick due at once only at an advance. After an
+   * enable the first poll comes one interval later, never at once; a server start polls at once.
+   * Nothing is lost or sent twice across them.
+   */
+  @Test
+  void thePollAtStartIsATickAndAfterAnEnableTheFirstPollComesOneIntervalLater() throws Exception {
+    State st = new State(new AtomicReference<>(), new AtomicReference<>());
+    STATES.put("Bearer toktick", st);
+    try (NodeHarness h =
+        NodeHarness.of(TMsMailIn.class)
+            .config(Map.of("service", "tick", "firstRun", "from-now", "intervalSeconds", 60))
+            .service("tick", new Microsoft365("common", "cid", null, null))
+            .startingAt(T0)
+            .accessToken("tick", "toktick")
+            .start()) {
+      Thread.sleep(300);
+      assertThat(graph.requests("GET", MAIL.path())).as("no poll outside the engine's ticks").isEmpty();
+      h.advance(Duration.ZERO);
+      settle(h);
+      assertThat(graph.requests("GET", MAIL.path())).as("the first run, in the tick").hasSize(1);
+      assertThat(h.context(Context.Level.NODE)).containsKey(DeltaPoller.STATE_KEY);
+      h.disable();
+      h.enable();
+      h.advance(Duration.ZERO);
+      h.advance(Duration.ofSeconds(59));
+      settle(h);
+      assertThat(graph.requests("GET", MAIL.path())).as("no poll before an interval").hasSize(1);
+      int ticks = PollTicks.finished();
+      h.advance(Duration.ofSeconds(1));
+      PollTicks.awaitFinished(ticks + 1);
+      settle(h);
+      assertThat(graph.requests("GET", MAIL.path())).hasSize(2);
+      h.restart(); // a server start: at once
+      h.advance(Duration.ZERO);
+      settle(h);
+      assertThat(graph.requests("GET", MAIL.path())).hasSize(3);
+      assertThat(h.received("out").stream().map(m -> m.payload().path("id").asString()))
+          .containsExactly("new1");
+    } finally {
+      STATES.remove("Bearer toktick");
+    }
+  }
+
+  /**
    * A 403 lasting about five seconds (one poll; a consent still
    * coming through), then healed. The trigger stays ENABLED, its alarm is raised and then cleared,
    * and the item waiting is sent. It used to hard-fail Mail In for good within seconds.
@@ -595,11 +642,12 @@ class PollerMatrixTest {
             .startingAt(T0)
             .accessToken("short", "tokshort")
             .start()) {
+      h.advance(Duration.ZERO); // the poll at start: a tick due at once
       awaitPlace(h);
       st.delta().set(s -> Reply.error(403, "ErrorAccessDenied", "Access is denied."));
       int ticks = PollTicks.finished();
       h.advance(ADVANCE);
-      PollTicks.awaitFinished(ticks + 1); // its tick, given again if the poll at start ran on
+      PollTicks.awaitFinished(ticks + 1); // its tick, given again if a poll before ran on
       settle(h);
       assertThat(h.report().status()).isEqualTo(NodeStatus.ENABLED);
       assertThat(h.report().crashes()).isZero();

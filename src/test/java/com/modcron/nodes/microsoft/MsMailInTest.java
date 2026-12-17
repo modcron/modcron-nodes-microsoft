@@ -299,12 +299,53 @@ class MsMailInTest {
             "{\"value\":[{\"id\":\"a\"}],\"@odata.deltaLink\":\""
                 + delta("$deltatoken=d1")
                 + "\"}"));
+    clock = java.time.Clock.fixed(Instant.parse("2026-12-17T08:00:00Z"), java.time.ZoneOffset.UTC);
     var h = started(new MsMailIn(), config("emit-existing", false));
+    // On a tick of the engine's schedule, counted from a last run one interval ago: due at once.
+    assertThat(h.lastRun).isEqualTo(h.now().minus(h.every));
     long end = System.currentTimeMillis() + 5000;
     while (h.emitted.isEmpty() && System.currentTimeMillis() < end) {
       Thread.sleep(20);
     }
     assertThat(ids(h)).containsExactly("a");
+  }
+
+  @Test
+  void aStartOnTheSavedPlaceOfTheReleasedVersionPollsAtOnceWithNothingLostOrTwice()
+      throws Exception {
+    graph.on(
+        "GET",
+        "/me/mailFolders/inbox/messages/delta",
+        s ->
+            !s.params().containsKey("$deltatoken")
+                ? Reply.ok(
+                    "{\"value\":[{\"id\":\"old\"}],\"@odata.deltaLink\":\""
+                        + delta("$deltatoken=d1")
+                        + "\"}")
+                : "d1".equals(s.params().get("$deltatoken"))
+                    ? Reply.ok(
+                        "{\"value\":[{\"id\":\"new1\"}],\"@odata.deltaLink\":\""
+                            + delta("$deltatoken=d2")
+                            + "\"}")
+                    : Reply.ok(
+                        "{\"value\":[],\"@odata.deltaLink\":\"" + delta("$deltatoken=d2") + "\"}"));
+    var released = new MsMailIn();
+    var h = started(released, config("from-now", false));
+    tick(h); // the first run: the node context as the released version saved it (delta link d1)
+    released.stop(h);
+    assertThat(h.emitted).isEmpty();
+    DeltaPoller.immediate = true;
+    var upgraded = new MsMailIn(); // the new code, started on that context: polls at once
+    upgraded.start(h);
+    long end = System.currentTimeMillis() + 5000;
+    while (h.emitted.isEmpty() && System.currentTimeMillis() < end) {
+      Thread.sleep(20);
+    }
+    Thread.sleep(100);
+    tick(h); // and on: nothing again
+    upgraded.stop(h);
+    assertThat(ids(h)).containsExactly("new1");
+    assertThat(h.failures).isEmpty();
   }
 
   @Test
