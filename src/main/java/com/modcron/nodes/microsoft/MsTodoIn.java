@@ -18,7 +18,7 @@ import tools.jackson.databind.JsonNode;
 @NodeType(
     id = "ms-todo-in",
     name = "Microsoft To Do In",
-    category = "triggers",
+    category = "microsoft-365",
     icon = "checklist",
     description =
         "Watches a Microsoft To Do list through Microsoft Graph and sends one message into the flow"

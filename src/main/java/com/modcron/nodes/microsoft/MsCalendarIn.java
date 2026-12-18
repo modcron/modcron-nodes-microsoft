@@ -24,7 +24,7 @@ import tools.jackson.databind.JsonNode;
 @NodeType(
     id = "ms-calendar-in",
     name = "Microsoft Calendar In",
-    category = "triggers",
+    category = "microsoft-365",
     icon = "calendar-bolt",
     description =
         "Watches a calendar through Microsoft Graph and sends one message into the flow for each"

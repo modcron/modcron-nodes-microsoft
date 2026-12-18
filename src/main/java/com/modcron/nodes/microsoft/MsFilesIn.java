@@ -18,7 +18,7 @@ import tools.jackson.databind.JsonNode;
 @NodeType(
     id = "ms-files-in",
     name = "Microsoft Files In",
-    category = "triggers",
+    category = "microsoft-365",
     icon = "cloud-download",
     description =
         "Watches a OneDrive or SharePoint drive through Microsoft Graph and sends one message into"

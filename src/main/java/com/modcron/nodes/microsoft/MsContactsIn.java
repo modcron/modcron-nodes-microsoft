@@ -18,7 +18,7 @@ import tools.jackson.databind.JsonNode;
 @NodeType(
     id = "ms-contacts-in",
     name = "Microsoft Contacts In",
-    category = "triggers",
+    category = "microsoft-365",
     icon = "address-book",
     description =
         "Watches a contact folder through Microsoft Graph and sends one message into the flow for"

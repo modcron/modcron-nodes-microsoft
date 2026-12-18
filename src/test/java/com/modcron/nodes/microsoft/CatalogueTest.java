@@ -68,6 +68,7 @@ class CatalogueTest {
     for (NodeTypeInfo t : types) {
       assertThat(t.description()).as(t.id()).isNotBlank();
       assertThat(t.icon()).as(t.id()).isNotBlank();
+      assertThat(t.category()).as(t.id()).isEqualTo("microsoft-365");
       assertThat(t.fields()).as(t.id() + " fields").isNotEmpty();
       assertThat(t.fields())
           .as(t.id())

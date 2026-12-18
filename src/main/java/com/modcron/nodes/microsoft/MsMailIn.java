@@ -22,7 +22,7 @@ import tools.jackson.databind.JsonNode;
     id = "ms-mail-in",
     takesOutsideInput = true,
     name = "Microsoft Mail In",
-    category = "triggers",
+    category = "microsoft-365",
     icon = "mail-opened",
     description =
         "Watches a mail folder through Microsoft Graph and sends one message into the flow for each"
