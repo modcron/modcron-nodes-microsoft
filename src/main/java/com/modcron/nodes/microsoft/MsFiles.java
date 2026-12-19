@@ -227,8 +227,10 @@ public class MsFiles implements ProcessNode<MsFiles.Config> {
     }
     GraphClient g = GraphClients.of(host, c.service());
     Done done;
-    try {
-      done = run(op, c, in, g);
+    // A download is read into working memory reserved for it first, and attached from there.
+    try (Downloads into =
+        new Downloads(host.memory(), host.simulating())) {
+      done = run(op, c, in, g, into);
     } catch (GraphException e) {
       throw Support.fail(e);
     }
@@ -236,7 +238,7 @@ public class MsFiles implements ProcessNode<MsFiles.Config> {
     return Outputs.to("out", Support.write(out, c.resultPath(), done.json()));
   }
 
-  private Done run(String op, Config c, Message in, GraphClient g)
+  private Done run(String op, Config c, Message in, GraphClient g, Downloads into)
       throws GraphException, NodeError {
     DriveRef drive = new DriveRef(c.driveType(), c.driveOwner());
     int top = Support.top(c.top(), 100);
@@ -260,7 +262,7 @@ public class MsFiles implements ProcessNode<MsFiles.Config> {
         if (meta.has("folder")) {
           throw new NodeError("The item is a folder, not a file");
         }
-        byte[] bytes = g.download(DriveRef.sub(item, "/content"));
+        byte[] bytes = g.download(DriveRef.sub(item, "/content"), into);
         String name =
             Support.blank(c.attachment())
                 ? meta.path("name").asString("file")
@@ -272,7 +274,7 @@ public class MsFiles implements ProcessNode<MsFiles.Config> {
         result.put("size", bytes.length);
         result.put("contentType", type);
         result.put("attachment", name);
-        return new Done(result, in.withAttachment(name, type, bytes));
+        return new Done(result, into.attach(in, name, type, bytes));
       }
       case "upload" -> {
         String attachmentName = Support.required(c.attachment(), in, "attachment name");

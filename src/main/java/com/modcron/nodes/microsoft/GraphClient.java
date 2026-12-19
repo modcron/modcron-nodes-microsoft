@@ -240,6 +240,14 @@ final class GraphClient {
     return r.body();
   }
 
+  /**
+   * As above, the file read under working memory into {@code into} (see {@link Downloads}): it is
+   * held there until {@link Downloads#attach} puts it on the message.
+   */
+  byte[] download(String path, Downloads into) throws GraphException, NodeError {
+    return raw("GET", path, null, null, null, null, MAX_DOWNLOAD_BYTES, false, into).body();
+  }
+
   // ---------------------------------------------------------------- the one call
 
   /**
@@ -267,7 +275,7 @@ final class GraphClient {
       String contentType,
       long limit)
       throws GraphException, NodeError {
-    return raw(method, pathOrUrl, query, headers, body, contentType, limit, false);
+    return raw(method, pathOrUrl, query, headers, body, contentType, limit, false, null);
   }
 
   /**
@@ -279,7 +287,8 @@ final class GraphClient {
    */
   JsonNode skim(String pathOrUrl, Map<String, String> query, Map<String, String> headers)
       throws GraphException, NodeError {
-    return raw("GET", pathOrUrl, query, headers, null, null, MAX_ANSWER_BYTES, true).answer();
+    return raw("GET", pathOrUrl, query, headers, null, null, MAX_ANSWER_BYTES, true, null)
+        .answer();
   }
 
   /** The small object fields of an item kept by {@link #skimBody}, besides its id. */
@@ -336,7 +345,8 @@ final class GraphClient {
       byte[] body,
       String contentType,
       long limit,
-      boolean skim)
+      boolean skim,
+      Downloads into)
       throws GraphException, NodeError {
     String url = url(pathOrUrl, query);
     checkAddress(url);
@@ -363,7 +373,18 @@ final class GraphClient {
                 : HttpRequest.BodyPublishers.ofByteArray(body));
         response = BodyTime.send(http, b.build(), timeout); // the limit bounds the start only
         InputStream answer = BodyTime.idle(response.body(), timeout);
-        data = skim && response.statusCode() / 100 == 2 ? skimBody(answer) : read(answer, limit);
+        boolean ok = response.statusCode() / 100 == 2;
+        if (into != null && ok) {
+          // A file: room for it is reserved before it is read, and it is read into that room.
+          try (answer) {
+            data = into.read(answer, contentLength(response), limit, timeout);
+          }
+        } else if (into != null) {
+          // An error answer or the redirect to the file, never the file: read as JSON is.
+          data = read(answer, MAX_ANSWER_BYTES);
+        } else {
+          data = skim && ok ? skimBody(answer) : read(answer, limit);
+        }
       } catch (IllegalArgumentException e) {
         throw new NodeError("Invalid address " + url + ": " + Why.of(e), e);
       } catch (com.modcron.node.NeedsSigningIn e) {
@@ -409,7 +430,7 @@ final class GraphClient {
       Map<String, String> h = new LinkedHashMap<>();
       response.headers().map().forEach((k, v) -> h.put(k.toLowerCase(), String.join(", ", v)));
       if (status >= 300 && status < 400 && method.equals("GET") && h.containsKey("location")) {
-        return follow(h.get("location"));
+        return follow(h.get("location"), into);
       }
       if (status >= 200 && status < 300) {
         return new Raw(status, h, data);
@@ -572,11 +593,20 @@ final class GraphClient {
             + ")");
   }
 
-  private Raw follow(String location) throws GraphException, NodeError {
+  private Raw follow(String location, Downloads into) throws GraphException, NodeError {
     try {
       HttpResponse<java.io.InputStream> r =
           BodyTime.send(http, HttpRequest.newBuilder(URI.create(location)).GET().build(), timeout);
-      byte[] data = read(BodyTime.idle(r.body(), timeout), MAX_DOWNLOAD_BYTES);
+      InputStream answer = BodyTime.idle(r.body(), timeout);
+      byte[] data;
+      if (into != null && r.statusCode() / 100 == 2) {
+        // The file: room for it is reserved before it is read, and it is read into that room.
+        try (answer) {
+          data = into.read(answer, contentLength(r), MAX_DOWNLOAD_BYTES, timeout);
+        }
+      } else {
+        data = read(answer, into != null ? MAX_ANSWER_BYTES : MAX_DOWNLOAD_BYTES);
+      }
       if (r.statusCode() < 200 || r.statusCode() >= 300) {
         throw error(r.statusCode(), data, Map.of());
       }
@@ -600,6 +630,11 @@ final class GraphClient {
       }
       return data;
     }
+  }
+
+  /** The length an answer says it has, or -1 if it says none. */
+  private static long contentLength(HttpResponse<?> r) {
+    return r.headers().firstValueAsLong("content-length").orElse(-1);
   }
 
   /** An answer over the limit {@link #read} was given. */
