@@ -30,7 +30,7 @@ import tools.jackson.databind.JsonNode;
  * server: Microsoft Files nodes each download a file at once and put it on the message as an
  * attachment, in a real engine with working memory sized as a server sizes it. The stand-in Graph
  * answers the item, then its content: at once ({@code direct}) or, as Graph does, by a redirect to
- * a storage address that is read without the token ({@code redirect}). The file is {@code mib} MiB
+ * a storage address that is read without the token ({@code redirect}). The file is {@code mib} MB
  * (by default the 50 MB a download may be), written a chunk at a time, never held whole (the
  * stand-in shares the heap); the downloads are held until all have arrived, so they are read at
  * once.
