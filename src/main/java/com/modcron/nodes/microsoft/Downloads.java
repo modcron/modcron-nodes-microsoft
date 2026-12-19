@@ -9,10 +9,16 @@ import com.modcron.node.NodeError;
 import com.modcron.node.NodeMemory;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import tools.jackson.core.Base64Variants;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
 
 /**
  * The files one message gets from Microsoft 365 as attachments, read under the node's working memory: room
@@ -100,6 +106,141 @@ final class Downloads implements AutoCloseable {
     return data;
   }
 
+  /** {@link #read} as the client reads a successful answer's body, waiting up to {@code wait}. */
+  GraphClient.BodyReader reader(Duration wait) {
+    return (in, length, max) -> read(in, length, max, wait);
+  }
+
+  /**
+   * {@link #readBase64} as the client reads a successful answer's body: the base64 text of {@code
+   * field}, decoded into room for {@code size} bytes (0: not known), and the answer's other
+   * top-level text fields into {@code fields}.
+   */
+  GraphClient.BodyReader base64Reader(
+      String field, long size, Map<String, String> fields, Duration wait) {
+    return (in, length, max) -> readBase64(in, length, max, field, size, fields, wait);
+  }
+
+  /**
+   * Reads the base64 text of one field ({@code field}) of a JSON answer of {@code length} bytes
+   * (-1: not said) of at most {@code cap}, decoded as it comes into room reserved first for the
+   * {@code size} bytes it decodes to (0: not known; then three quarters of the answer, and the rest
+   * given back by a shorter copy), never holding the text: how Graph gives a mail's attachment.
+   * The answer's other top-level text fields go into {@code fields}. Returns null when the answer
+   * has no such field (an item or reference attachment has no bytes). What an earlier read held
+   * and never attached is given back first.
+   *
+   * @throws GraphClient.TooLarge in words if the answer is larger than {@code cap}
+   * @throws NodeError in words if there is no room for it while the message holds files already,
+   *     or the answer cannot be read
+   * @throws com.modcron.node.Overloaded in the server's words if there is no room for it
+   */
+  byte[] readBase64(
+      InputStream in,
+      long length,
+      long cap,
+      String field,
+      long size,
+      Map<String, String> fields,
+      Duration wait)
+      throws IOException, NodeError {
+    giveBack();
+    if (length > cap) {
+      throw new GraphClient.TooLarge("The answer is larger than " + megabytes(cap));
+    }
+    long room = size > 0 ? size : (length >= 0 ? length : cap) / 4 * 3 + 3;
+    reserve(room, wait);
+    byte[] data = new byte[(int) room];
+    int[] got = {0};
+    OutputStream into =
+        new OutputStream() {
+          @Override
+          public void write(int b) throws IOException {
+            write(new byte[] {(byte) b}, 0, 1);
+          }
+
+          @Override
+          public void write(byte[] b, int off, int len) throws IOException {
+            if (len > data.length - got[0]) {
+              throw new IOException(
+                  "the attachment in the answer is larger than the " + size(data.length)
+                      + " it said");
+            }
+            System.arraycopy(b, off, data, got[0], len);
+            got[0] += len;
+          }
+        };
+    boolean found = false;
+    try (InputStream body = new Capped(in, cap);
+        JsonParser p = Json.MAPPER.createParser(body)) {
+      if (p.nextToken() != JsonToken.START_OBJECT) {
+        throw new NodeError("Graph's answer is not a JSON object");
+      }
+      while (p.nextToken() == JsonToken.PROPERTY_NAME) {
+        String name = p.currentName();
+        JsonToken t = p.nextToken();
+        if (name.equals(field) && t == JsonToken.VALUE_STRING && !found) {
+          p.readBinaryValue(Base64Variants.MIME_NO_LINEFEEDS, into);
+          found = true;
+        } else if (t == JsonToken.VALUE_STRING) {
+          fields.put(name, p.getString());
+        } else {
+          p.skipChildren();
+        }
+      }
+    } catch (tools.jackson.core.JacksonException | IllegalArgumentException e) {
+      if (e.getCause() instanceof IOException io) {
+        throw io;
+      }
+      throw new NodeError("Graph's answer could not be read: " + Why.of(e), e);
+    }
+    if (!found) {
+      giveBack();
+      return null;
+    }
+    if (got[0] == data.length) {
+      return data;
+    }
+    grow(got[0]); // the shorter copy beside the first
+    return Arrays.copyOf(data, got[0]);
+  }
+
+  /** An answer of at most {@code cap} bytes; past that, the words of a read too large. */
+  private static final class Capped extends java.io.FilterInputStream {
+    private final long cap;
+    private long read;
+
+    Capped(InputStream in, long cap) {
+      super(in);
+      this.cap = cap;
+    }
+
+    @Override
+    public int read() throws IOException {
+      int b = super.read();
+      if (b >= 0) {
+        count(1);
+      }
+      return b;
+    }
+
+    @Override
+    public int read(byte[] b, int off, int len) throws IOException {
+      int n = super.read(b, off, len);
+      if (n > 0) {
+        count(n);
+      }
+      return n;
+    }
+
+    private void count(long n) throws IOException {
+      read += n;
+      if (read > cap) {
+        throw new GraphClient.TooLarge("The answer is larger than " + megabytes(cap));
+      }
+    }
+  }
+
   /**
    * The message with the file just read as an attachment, without a copy: the bytes are given up
    * (never change them after) and the room held for them passes to the message. On a host without
@@ -156,9 +297,9 @@ final class Downloads implements AutoCloseable {
    */
   private NodeError full(com.modcron.node.Overloaded noRoom) {
     return new NodeError(
-        "No working memory for another file now: this message's attachments already hold "
+        "No working memory for another attachment now: this message already holds "
             + size(attached)
-            + ". "
+            + " of attachments. "
             + noRoom.getMessage());
   }
 

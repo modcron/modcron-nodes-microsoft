@@ -13,7 +13,7 @@ import com.modcron.node.Outputs;
 import com.modcron.node.Problem;
 import com.modcron.node.ProcessNode;
 import java.util.ArrayList;
-import java.util.Base64;
+import java.util.Map;
 import java.util.List;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -322,8 +322,9 @@ public class MsMail implements ProcessNode<MsMail.Config> {
     }
     GraphClient g = GraphClients.of(host, c.service());
     Done done;
-    try {
-      done = run(op, c, in, g);
+    // Attachments are read into working memory reserved for them first, and attached from there.
+    try (Downloads into = new Downloads(host.memory(), host.simulating())) {
+      done = run(op, c, in, g, into);
     } catch (GraphException e) {
       throw Support.fail(e);
     }
@@ -331,7 +332,7 @@ public class MsMail implements ProcessNode<MsMail.Config> {
     return Outputs.to("out", Support.write(out, c.resultPath(), done.json()));
   }
 
-  private Done run(String op, Config c, Message in, GraphClient g)
+  private Done run(String op, Config c, Message in, GraphClient g, Downloads into)
       throws GraphException, NodeError {
     String u = Support.user(c.mailbox(), in);
     int top = Support.top(c.top(), 25);
@@ -466,31 +467,41 @@ public class MsMail implements ProcessNode<MsMail.Config> {
       case "get-attachment" -> {
         String messagePath = u + "/messages/" + id(c, in);
         String attachmentId = Support.text(c.attachmentId(), in);
-        List<JsonNode> wanted = new ArrayList<>();
+        // Only the ids and sizes first; then each attachment in turn, its base64 decoded as it is
+        // read into working memory reserved for it first, and attached from there without a copy.
+        List<String> ids = new ArrayList<>();
+        List<Long> sizes = new ArrayList<>();
         if (attachmentId.isEmpty()) {
           for (JsonNode a :
-              g.list(messagePath + "/attachments", Support.query("$select", "id"), 1000)) {
-            wanted.add(
-                g.get(messagePath + "/attachments/" + Support.enc(a.path("id").asString()), null));
+              g.list(messagePath + "/attachments", Support.query("$select", "id,size"), 1000)) {
+            ids.add(a.path("id").asString());
+            sizes.add(a.path("size").asLong(0));
           }
         } else {
-          wanted.add(g.get(messagePath + "/attachments/" + Support.enc(attachmentId), null));
+          ids.add(attachmentId);
+          sizes.add(0L);
         }
         Message out = in;
         ArrayNode meta = GraphClient.JSON.createArrayNode();
-        for (JsonNode a : wanted) {
-          if (!a.path("contentBytes").isString()) {
+        for (int i = 0; i < ids.size(); i++) {
+          Map<String, String> fields = new java.util.HashMap<>();
+          // Graph's size is of the attachment as stored, a little more than its bytes: room for
+          // it covers them, and what is left is given back by a shorter copy.
+          byte[] bytes =
+              g.read(
+                  messagePath + "/attachments/" + Support.enc(ids.get(i)),
+                  null,
+                  into.base64Reader("contentBytes", sizes.get(i), fields, g.timeout()));
+          if (bytes == null) {
             continue; // an item or reference attachment has no bytes
           }
-          byte[] bytes = Base64.getDecoder().decode(a.path("contentBytes").asString());
-          String name = a.path("name").asString("attachment");
-          out =
-              out.withAttachment(
-                  name, a.path("contentType").asString("application/octet-stream"), bytes);
+          String name = fields.getOrDefault("name", "attachment");
+          String type = fields.getOrDefault("contentType", "application/octet-stream");
+          out = into.attach(out, name, type, bytes);
           ObjectNode m = GraphClient.object();
-          m.put("id", a.path("id").asString());
+          m.put("id", fields.getOrDefault("id", ids.get(i)));
           m.put("name", name);
-          m.put("contentType", a.path("contentType").asString());
+          m.put("contentType", fields.getOrDefault("contentType", ""));
           m.put("size", bytes.length);
           meta.add(m);
         }

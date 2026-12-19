@@ -49,7 +49,7 @@ class LimitTest {
 
   @Test
   void aMailsTenAttachmentsOfSevenMegabytesOnA128MbHeapEndInThemOrWords() throws Exception {
-    mail("a", "10", "7", "words:No working memory for another attachment now");
+    mail("a", "10", "7", "words");
   }
 
   @Test

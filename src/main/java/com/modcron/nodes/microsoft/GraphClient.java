@@ -245,7 +245,31 @@ final class GraphClient {
    * held there until {@link Downloads#attach} puts it on the message.
    */
   byte[] download(String path, Downloads into) throws GraphException, NodeError {
-    return raw("GET", path, null, null, null, null, MAX_DOWNLOAD_BYTES, false, into).body();
+    return raw("GET", path, null, null, null, null, MAX_DOWNLOAD_BYTES, false, into.reader(timeout))
+        .body();
+  }
+
+  /**
+   * How the body of a successful answer is read, when not as it is up to the call's limit: into
+   * working memory reserved for it first (see {@link Downloads}).
+   */
+  interface BodyReader {
+    /** Reads the body of {@code length} bytes (-1: not said), at most {@code max}. */
+    byte[] read(InputStream in, long length, long max) throws IOException, NodeError;
+  }
+
+  /** The time limit of one try; also how long a read waits for working memory. */
+  Duration timeout() {
+    return timeout;
+  }
+
+  /**
+   * A GET whose JSON answer (at most {@link #MAX_ANSWER_BYTES}) is read by {@code reader}, never
+   * held as a tree: what the reader keeps of it is the result.
+   */
+  byte[] read(String path, Map<String, String> query, BodyReader reader)
+      throws GraphException, NodeError {
+    return raw("GET", path, query, null, null, null, MAX_ANSWER_BYTES, false, reader).body();
   }
 
   // ---------------------------------------------------------------- the one call
@@ -346,7 +370,7 @@ final class GraphClient {
       String contentType,
       long limit,
       boolean skim,
-      Downloads into)
+      BodyReader into)
       throws GraphException, NodeError {
     String url = url(pathOrUrl, query);
     checkAddress(url);
@@ -377,7 +401,7 @@ final class GraphClient {
         if (into != null && ok) {
           // A file: room for it is reserved before it is read, and it is read into that room.
           try (answer) {
-            data = into.read(answer, contentLength(response), limit, timeout);
+            data = into.read(answer, contentLength(response), limit);
           }
         } else if (into != null) {
           // An error answer or the redirect to the file, never the file: read as JSON is.
@@ -593,7 +617,7 @@ final class GraphClient {
             + ")");
   }
 
-  private Raw follow(String location, Downloads into) throws GraphException, NodeError {
+  private Raw follow(String location, BodyReader into) throws GraphException, NodeError {
     try {
       HttpResponse<java.io.InputStream> r =
           BodyTime.send(http, HttpRequest.newBuilder(URI.create(location)).GET().build(), timeout);
@@ -602,7 +626,7 @@ final class GraphClient {
       if (into != null && r.statusCode() / 100 == 2) {
         // The file: room for it is reserved before it is read, and it is read into that room.
         try (answer) {
-          data = into.read(answer, contentLength(r), MAX_DOWNLOAD_BYTES, timeout);
+          data = into.read(answer, contentLength(r), MAX_DOWNLOAD_BYTES);
         }
       } else {
         data = read(answer, into != null ? MAX_ANSWER_BYTES : MAX_DOWNLOAD_BYTES);

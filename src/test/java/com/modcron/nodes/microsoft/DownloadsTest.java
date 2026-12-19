@@ -97,8 +97,8 @@ class DownloadsTest {
               () -> d.read(new ByteArrayInputStream(new byte[6 << 20]), 6L << 20, 50L << 20, WAIT))
           .isInstanceOf(NodeError.class)
           .hasMessage(
-              "No working memory for another file now: this message's attachments already hold"
-                  + " 6.0 MB. Working memory is full: 2.0 MB of 16.0 MB free");
+              "No working memory for another attachment now: this message already holds 6.0 MB"
+                  + " of attachments. Working memory is full: 2.0 MB of 16.0 MB free");
     }
   }
 
@@ -118,6 +118,51 @@ class DownloadsTest {
       byte[] b = d.read(new ByteArrayInputStream(new byte[] {1, 2, 3}), 3, 50, WAIT);
       var m = d.attach(TestMessage.of("{}"), "f.bin", "application/octet-stream", b);
       assertThat(m.attachments().get("f.bin").copyBytes()).containsExactly(1, 2, 3);
+    }
+  }
+
+  static ByteArrayInputStream answer(String json) {
+    return new ByteArrayInputStream(json.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+  }
+
+  @Test
+  void graphsBase64IsDecodedAndTheOtherTextFieldsKept() throws Exception {
+    byte[] sent = {(byte) 0xfb, (byte) 0xff, 1, 2};
+    String json =
+        "{\"id\":\"a1\",\"name\":\"r.pdf\",\"size\":9,\"x\":[1,{\"y\":2}],\"contentBytes\":\""
+            + java.util.Base64.getEncoder().encodeToString(sent)
+            + "\"}";
+    java.util.Map<String, String> fields = new java.util.HashMap<>();
+    try (Downloads d = downloads(100)) {
+      assertThat(d.readBase64(answer(json), json.length(), 1000, "contentBytes", 9, fields, WAIT))
+          .isEqualTo(sent);
+    }
+    assertThat(fields).containsEntry("id", "a1").containsEntry("name", "r.pdf");
+  }
+
+  @Test
+  void anAttachmentWithoutBytesIsNull() throws Exception {
+    String json = "{\"id\":\"a1\",\"@odata.type\":\"#microsoft.graph.itemAttachment\"}";
+    try (Downloads d = downloads(100)) {
+      assertThat(
+              d.readBase64(
+                  answer(json), json.length(), 1000, "contentBytes", 0, new java.util.HashMap<>(),
+                  WAIT))
+          .isNull();
+    }
+  }
+
+  @Test
+  void anAnswerOverTheCapIsRefusedInTheWordsOfARead() {
+    String json = "{\"contentBytes\":\"" + "A".repeat(4000) + "\"}";
+    try (Downloads d = downloads(100_000)) {
+      assertThatThrownBy(
+              () ->
+                  d.readBase64(
+                      answer(json), -1, 1000, "contentBytes", 3000, new java.util.HashMap<>(),
+                      WAIT))
+          .isInstanceOf(GraphClient.TooLarge.class)
+          .hasMessage("The answer is larger than 1,000 bytes");
     }
   }
 }
