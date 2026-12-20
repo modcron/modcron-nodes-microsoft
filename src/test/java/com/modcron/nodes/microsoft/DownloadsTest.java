@@ -226,4 +226,30 @@ class DownloadsTest {
     }
     assertThat(memory.held).isZero();
   }
+
+  /**
+   * A mail attachment whose size Graph does not give gets room for three quarters of its answer;
+   * what it decodes to is less, and the shorter copy is counted beside the first array.
+   */
+  @Test
+  void anAttachmentOfUnknownSizeCountsItsShorterCopy() throws Exception {
+    byte[] sent = new byte[300_000];
+    String json =
+        "{\"contentBytes\":\""
+            + java.util.Base64.getEncoder().encodeToString(sent)
+            + "\",\"name\":\""
+            + "y".repeat(100_000)
+            + "\"}";
+    Counting memory = new Counting();
+    try (Downloads d = new Downloads(memory, false)) {
+      long room = (long) json.length() / 4 * 3 + 3;
+      assertThat(
+              d.readBase64(
+                  answer(json), json.length(), 10L << 20, "contentBytes", 0,
+                  new java.util.HashMap<>(), WAIT))
+          .hasSize(sent.length);
+      assertThat(memory.peak).isGreaterThanOrEqualTo(room + sent.length);
+    }
+    assertThat(memory.held).isZero();
+  }
 }
