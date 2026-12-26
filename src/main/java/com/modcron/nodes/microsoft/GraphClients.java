@@ -51,11 +51,6 @@ final class GraphClients {
     return of(host, name, beta, wait, tokens(host, name));
   }
 
-  /**
-   * The access token of a service from the server. {@link com.modcron.node.NeedsSigningIn} passes
-   * as it is; any other failure to get one may pass by itself and becomes a {@link
-   * TokenUnavailable}, with the same message.
-   */
   /** What a node says of a Microsoft 365 service nobody has signed in (yet, or any more). */
   static String notSignedIn(String service) {
     return "Microsoft 365 is not signed in yet: open the service '"
@@ -63,6 +58,11 @@ final class GraphClients {
         + "' in Settings › Services and press Sign in.";
   }
 
+  /**
+   * The access token of a service from the server. {@link com.modcron.node.NeedsSigningIn} passes
+   * as it is; any other failure to get one may pass by itself and becomes a {@link
+   * TokenUnavailable}, with the same message.
+   */
   static TokenSource tokens(NodeHost<?> host, String name) {
     return () -> {
       try {

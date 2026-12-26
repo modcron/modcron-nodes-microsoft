@@ -978,11 +978,6 @@ class MsMailInTest {
   }
 
   /**
-   * The flow backs up part-way through a page: the poll says so in the log and the alarm, does not
-   * count towards failing, and the page read again once the flow takes messages sends the rest,
-   * none twice, and clears the alarm.
-   */
-  /**
    * A refusal that comes after the stop (the engine ends a wait for room at a stop with one) is not
    * a busy flow: no alarm, no line, no failure, nothing sent, and the next start carries on from the
    * same place.
@@ -1012,6 +1007,11 @@ class MsMailInTest {
     assertThat(ids(h)).containsExactly("a");
   }
 
+  /**
+   * The flow backs up part-way through a page: the poll says so in the log and the alarm, does not
+   * count towards failing, and the page read again once the flow takes messages sends the rest,
+   * none twice, and clears the alarm.
+   */
   @Test
   void aBackedUpFlowRaisesTheAlarmAndLosesNothing() {
     savedLinkAnswersPage(

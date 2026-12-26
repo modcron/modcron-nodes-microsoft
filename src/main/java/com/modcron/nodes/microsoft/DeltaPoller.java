@@ -48,27 +48,31 @@ final class DeltaPoller {
     boolean test(JsonNode item) throws GraphException, NodeError;
   }
 
-  /** What to poll. */
+  /**
+   * What to poll.
+   *
+   * @param source identifies what is polled; a different source discards the saved place
+   * @param accept items that fail this are skipped (but still count as seen)
+   * @param maxAge if set, the saved place is dropped after this long and a quiet new first run is
+   *     made
+   * @param firstRunKind how a first run is named in the log: "from now", "looking back 72 h" ...
+   *     (or null)
+   * @param catchUpQuery if set: after a 410 the poller starts again with this query for the time it
+   *     was last up to date, and emits what it finds (the changes of the gap), instead of making a
+   *     first run
+   */
   record Spec(
       String service,
       int intervalSeconds,
       boolean emitExisting,
       boolean emitDeletions,
-      /** Identifies what is polled; a different source discards the saved place. */
       String source,
       String startPath,
       java.util.function.Supplier<Map<String, String>> startQuery,
       Map<String, String> headers,
-      /** Items that fail this are skipped (but still count as seen). */
       Accept accept,
-      /** If set, the saved place is dropped after this long and a quiet new first run is made. */
       Duration maxAge,
-      /** How a first run is named in the log: "from now", "looking back 72 h" ... (or null). */
       String firstRunKind,
-      /**
-       * If set: after a 410 the poller starts again with this query for the time it was last up to
-       * date, and emits what it finds (the changes of the gap), instead of making a first run.
-       */
       java.util.function.Function<java.time.Instant, Map<String, String>> catchUpQuery) {
     /** A spec whose first run is named after {@code emitExisting}. */
     Spec(
