@@ -679,10 +679,11 @@ final class GraphClient {
    * The one check before the access token is sent: the address must parse, have no user info, be on
    * exactly the scheme, host and port of the Graph address (the only host on the allow-list), and
    * have no {@code .} or {@code ..} path segment (also written {@code %2e}, with a {@code ;…}
-   * parameter, or between an encoded {@code /} or {@code \} ({@code %2f}, {@code %5c})), which
-   * could climb out of the API. Every call with the token goes through here: paths built by the
-   * nodes, the Graph Request node's path or whole address, and the {@code @odata.nextLink} of a
-   * page. The error names the address, never the token.
+   * parameter, before the {@code :} that ends a drive item's path, or between an encoded {@code
+   * /} or {@code \} ({@code %2f}, {@code %5c})), which could climb out of the API. Every call with
+   * the token goes through here: paths built by the nodes, the Graph Request node's path or whole
+   * address, and the {@code @odata.nextLink} of a page. The error names the address, never the
+   * token.
    */
   void checkAddress(String url) throws NodeError {
     URI u;
@@ -696,13 +697,12 @@ final class GraphClient {
           "The access token is only sent to Graph (" + origin(base) + "), not to " + url);
     }
     String path = u.getRawPath() == null ? "" : u.getRawPath();
-    // Defence in depth: a server or proxy may decode an encoded / or \ into a separator, or drop a
-    // ;parameter from a segment, so those are undone before looking for . and .. segments.
-    String decoded = path.replaceAll("(?i)%2f", "/").replaceAll("(?i)%5c", "/").replace('\\', '/');
+    // Defence in depth: a server or proxy may decode an encoded /, \ or : into a separator, or drop
+    // a ;parameter from a segment, so those are undone before looking for . and .. segments.
+    String decoded =
+        path.replaceAll("(?i)%2f|%5c", "/").replaceAll("(?i)%3a", ":").replace('\\', '/');
     for (String segment : decoded.split("/", -1)) {
-      int semicolon = segment.indexOf(';');
-      String s =
-          (semicolon >= 0 ? segment.substring(0, semicolon) : segment).replaceAll("(?i)%2e", ".");
+      String s = segment.replaceFirst("[;:].*", "").replaceAll("(?i)%2e", ".");
       if (s.equals(".") || s.equals("..")) {
         throw new NodeError(
             "The address " + url + " has a '" + s + "' segment; Graph paths never need one");

@@ -495,7 +495,8 @@ class MsGraphTest {
       assertThatThrownBy(() -> client.checkAddress(bad)).as(bad).isInstanceOf(NodeError.class);
     }
     client.checkAddress(b + "/me/messages/a%2Fb?$top=1");
-    // A '..' hidden behind a ;parameter or an encoded / or \ (any case) is refused too.
+    // A '..' hidden behind a ;parameter, the : that ends an item's path, or an encoded / or \ (any
+    // case) is refused too.
     for (String bad :
         new String[] {
           b + "/me/..;/x",
@@ -504,7 +505,10 @@ class MsGraphTest {
           b + "/me%2F..%5Cx",
           b + "/me/..%2Fx",
           b + "/me/%2e%2e%5cx",
-          b + "/me/.;x=1/y"
+          b + "/me/.;x=1/y",
+          b + "/me/drive/root:/Inbox/..:/content",
+          b + "/me/drive/root:/Inbox/..%3A/content",
+          b + "/me/drive/root:/Inbox/%2e%2E:/children"
         }) {
       assertThatThrownBy(() -> client.checkAddress(bad))
           .as(bad)
@@ -512,6 +516,7 @@ class MsGraphTest {
           .hasMessageContaining("segment");
     }
     client.checkAddress(b + "/me/a..b%2Fc;x=1"); // '..' inside a name is fine
+    client.checkAddress(b + "/me/drive/root:/a../b..:/content");
     // A path, whatever it holds, is put after the Graph address and stays on its host.
     String joined = client.url("@evil.example/x", null);
     assertThat(joined).isEqualTo(b + "/@evil.example/x");

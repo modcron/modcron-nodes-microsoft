@@ -134,7 +134,10 @@ public class MsFiles implements ProcessNode<MsFiles.Config> {
               templates = true,
               help =
                   "A path from the drive's root, for example /Documents/report.docx. Wins over the"
-                      + " item id. May use {{path}}.")
+                      + " item id. May use {{path}}. A value from the message cannot bring a '..'"
+                      + " segment. If the path begins with such a value, whoever wrote the message"
+                      + " chooses any place in the drive: begin it with a fixed folder, such as"
+                      + " /Inbox/{{payload.name}}.")
           String itemPath,
       @Field(
               label = "Name",
@@ -144,7 +147,7 @@ public class MsFiles implements ProcessNode<MsFiles.Config> {
               help =
                   "upload: the name of the file to create (default: the attachment's name)."
                       + " create-folder: the folder's name. move and copy: a new name (optional)."
-                      + " May use {{path}}.")
+                      + " May use {{path}}. A value from the message cannot bring a '..' segment.")
           String name,
       @Field(
               label = "Destination folder",
@@ -153,7 +156,9 @@ public class MsFiles implements ProcessNode<MsFiles.Config> {
               templates = true,
               help =
                   "move and copy: the folder to put the item in, as an id, or as a path starting"
-                      + " with / from the root of the same drive. May use {{path}}.")
+                      + " with / from the root of the same drive. May use {{path}}. A value from"
+                      + " the message cannot bring a '..' segment. If this begins with such a"
+                      + " value, whoever wrote the message chooses any folder of the drive.")
           String destination,
       @Field(
               label = "Attachment",
@@ -240,6 +245,7 @@ public class MsFiles implements ProcessNode<MsFiles.Config> {
 
   private Done run(String op, Config c, Message in, GraphClient g, Downloads into)
       throws GraphException, NodeError {
+    checkPlace(op, c, in);
     DriveRef drive = new DriveRef(c.driveType(), c.driveOwner());
     int top = Support.top(c.top(), 100);
     switch (op) {
@@ -407,6 +413,26 @@ public class MsFiles implements ProcessNode<MsFiles.Config> {
     }
   }
 
+  private static boolean usesItemPath(String op) {
+    return !List.of("search", "list-sites", "list-drives").contains(op);
+  }
+
+  /** Before any call: no value from the message leads out of the place the author wrote. */
+  private static void checkPlace(String op, Config c, Message in) throws NodeError {
+    if (usesItemPath(op)) {
+      FilledIn.check("Item path", c.itemPath(), in);
+    }
+    if (List.of("upload", "create-folder", "move", "copy").contains(op)) {
+      FilledIn.check("Name", c.name(), in);
+    }
+    if (op.equals("upload") && Support.blank(c.name())) {
+      FilledIn.check("Attachment", c.attachment(), in); // it names the file too
+    }
+    if (List.of("move", "copy").contains(op)) {
+      FilledIn.check("Destination folder", c.destination(), in);
+    }
+  }
+
   /** The item address, which must name something (not just the root). */
   private static String requireItem(DriveRef drive, Config c, Message in) throws NodeError {
     String item = drive.item(in, c.itemId(), c.itemPath());
@@ -490,6 +516,13 @@ public class MsFiles implements ProcessNode<MsFiles.Config> {
     }
     if (List.of("move", "copy").contains(op) && Support.blank(c.destination())) {
       problems.add(Problem.error("destination", "This operation needs a destination folder."));
+    }
+    if (usesItemPath(op)) {
+      FilledIn.warnIfOutsidersChoose("itemPath", "Item path", c.itemPath(), draft, problems);
+    }
+    if (List.of("move", "copy").contains(op)) {
+      FilledIn.warnIfOutsidersChoose(
+          "destination", "Destination folder", c.destination(), draft, problems);
     }
     if (op.equals("search") && Support.blank(c.search())) {
       problems.add(Problem.error("search", "Search needs the text to look for."));
