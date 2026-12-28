@@ -156,9 +156,11 @@ public class MsGraph implements ProcessNode<MsGraph.Config> {
               help =
                   "The name of the attachment made from an answer that is not JSON, such as a"
                       + " file, for example {{payload.subject}}.eml. May contain a path in double"
-                      + " braces, such as {{payload.subject}}, read from the incoming message. If"
-                      + " it is empty, or empty once the paths are filled in, the name is"
-                      + " response. An attachment of the same name on the message is replaced.")
+                      + " braces, such as {{payload.subject}}, read from the incoming message. Left"
+                      + " empty, the name is response. A name that is empty once the paths are"
+                      + " filled in, has a control character such as a newline, or is longer than"
+                      + " 255 bytes in UTF-8 goes to the error output before Graph is called. An"
+                      + " attachment of the same name on the message is replaced.")
           String attachmentName,
       @Field(
               label = "Attachment content type",
@@ -179,11 +181,11 @@ public class MsGraph implements ProcessNode<MsGraph.Config> {
     if (path.isEmpty()) {
       throw new NodeError("There is no path");
     }
-    // Rendered before the call: a bad path must not fail after Graph has already acted.
-    String attachmentName = Support.text(c.attachmentName(), in);
-    if (attachmentName.isEmpty()) {
-      attachmentName = "response";
-    }
+    // Before the call: a bad path or name must not fail after Graph has already acted.
+    String attachmentName =
+        Support.blank(c.attachmentName())
+            ? "response"
+            : checkedAttachmentName(Support.text(c.attachmentName(), in));
     GraphClient g = GraphClients.of(host, c.service(), "beta".equals(c.apiVersion()));
     Map<String, String> query = new LinkedHashMap<>();
     if (c.query() != null) {
@@ -259,6 +261,22 @@ public class MsGraph implements ProcessNode<MsGraph.Config> {
       throw Support.fail(e);
     }
     return Outputs.to("out", Support.write(out, c.resultPath(), result));
+  }
+
+  /** The name as given, or a refusal in words. A slash or backslash is a plain character in it. */
+  private static String checkedAttachmentName(String name) throws NodeError {
+    if (name.isEmpty()) {
+      throw new NodeError("The attachment name is empty");
+    }
+    if (name.chars().anyMatch(Character::isISOControl)) {
+      throw new NodeError("The attachment name has a control character, such as a newline");
+    }
+    int bytes = name.getBytes(StandardCharsets.UTF_8).length;
+    if (bytes > 255) {
+      throw new NodeError(
+          "The attachment name is " + bytes + " bytes long in UTF-8; the most is 255 bytes");
+    }
+    return name;
   }
 
   @Override

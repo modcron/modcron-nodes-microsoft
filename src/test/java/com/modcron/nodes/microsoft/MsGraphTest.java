@@ -313,9 +313,9 @@ class MsGraphTest {
   }
 
   @Test
-  void aNameThatRendersEmptyMeansResponse() throws Exception {
+  void blankAttachmentSettingsMeanResponseAndTheAnswersOwnType() throws Exception {
     mailAnswer();
-    var m = run(mail("{{payload.missing}}", "  ", null), TestMessage.of("{}"));
+    var m = run(mail("  ", "  ", null), TestMessage.of("{}"));
     assertThat(m.attachments()).containsOnlyKeys("response");
     assertThat(m.attachments().get("response").contentType()).isEqualTo("text/plain");
     assertThat(m.payload().get("attachment").asString()).isEqualTo("response");
@@ -345,6 +345,44 @@ class MsGraphTest {
     assertThat(node.validate(mail("{{bad path}}", null, null), TestHost.draft(false, false, Set.of())))
         .extracting(p -> p.field())
         .containsExactly("attachmentName");
+  }
+
+  private void refusedBeforeTheCall(String subject, String words) {
+    mailAnswer();
+    var payload = GraphClient.object().put("subject", subject);
+    assertThatThrownBy(
+            () ->
+                run(
+                    mail("{{payload.subject}}", null, null),
+                    TestMessage.of(payload.toString())))
+        .isInstanceOf(NodeError.class)
+        .hasMessageContaining(words);
+    assertThat(graph.seen).isEmpty();
+  }
+
+  @Test
+  void anAttachmentNameThatIsEmptyOnceFilledInIsRefused() {
+    refusedBeforeTheCall("", "name is empty");
+  }
+
+  @Test
+  void aSubjectWithANewlineIsRefusedAsAnAttachmentName() {
+    refusedBeforeTheCall("Offer\nfor you", "control character");
+  }
+
+  /** 150 letters of two bytes each: the limit counts bytes, not characters. */
+  @Test
+  void anAttachmentNameOf300BytesIsRefused() {
+    refusedBeforeTheCall("\u00e9".repeat(150), "300 bytes");
+  }
+
+  @Test
+  void anAttachmentNameOf255BytesWithSlashesIsKeptAsItIs() throws Exception {
+    mailAnswer();
+    String name = "a/b\\c" + "x".repeat(250);
+    var m = run(mail(name, null, null), TestMessage.of("{}"));
+    assertThat(m.attachments()).containsOnlyKeys(name);
+    assertThat(m.payload().get("attachment").asString()).isEqualTo(name);
   }
 
   // ------------------------------------------------ templates in the path
