@@ -608,14 +608,16 @@ class MsMailInTest {
   }
 
   @Test
-  void aTriggerStoppedDuringACallEmitsAndSavesNothing() {
+  void aTriggerStoppedDuringACallEmitsAndSavesNothing() throws Exception {
     var node = new MsMailIn();
     var holder = new java.util.concurrent.atomic.AtomicReference<TestHost<MsMailIn.Config>>();
+    var stopReturned = new java.util.concurrent.CountDownLatch(1);
     graph.on(
         "GET",
         DELTA,
         s -> {
           node.stop(holder.get());
+          stopReturned.countDown();
           return Reply.ok(
               "{\"value\":[{\"id\":\"a\"}],\"@odata.deltaLink\":\""
                   + delta("$deltatoken=d1")
@@ -624,6 +626,10 @@ class MsMailInTest {
     var h = started(node, config("emit-existing", false));
     holder.set(h);
     tick(h);
+    // stop interrupts the poll (this thread) before it closes the schedule: the tick can return
+    // first, with the interrupt flag still set
+    Thread.interrupted();
+    assertThat(stopReturned.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
     assertThat(h.emitted).isEmpty();
     assertThat(h.contexts.getOrDefault(com.modcron.node.Context.Level.NODE, java.util.Map.of()))
         .doesNotContainKey("delta");
