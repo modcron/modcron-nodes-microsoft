@@ -42,8 +42,8 @@ import tools.jackson.databind.node.ObjectNode;
             + " graphStatus}: accepted by Microsoft for sending; a bounce comes later, by mail."
             + " Send adds the to, cc and bcc counts of what was posted and savedToSentItems;"
             + " forward the to count; the others the messageId. 'get attachment'"
-            + " also adds the file to the message as an attachment; when a mail holds several of"
-            + " one name, the later ones get a number, such as image (2).png, and the result gives"
+            + " also adds the file to the message as an attachment; when a mail holds several"
+            + " with the same name, the later ones get a number, such as image (2).png, and the result gives"
             + " their originalName too. Anything Graph rejects (not"
             + " found, no access, bad request, throttling that does not clear after the retries)"
             + " goes to the error output with the status, Graph's error code and its message, and"
@@ -619,7 +619,7 @@ public class MsMail implements ProcessNode<MsMail.Config> {
   private static String renamedWords(List<String> renamed) {
     int shown = Math.min(renamed.size(), 5);
     String more = renamed.size() > shown ? ", and " + (renamed.size() - shown) + " more" : "";
-    return ("The mail has attachments of the same name, so the later ones got a number: "
+    return ("The mail has attachments with the same name, so the later ones got a number: "
             + String.join(", ", renamed.subList(0, shown))
             + more)
         .replaceAll("\\p{Cntrl}", " ");
