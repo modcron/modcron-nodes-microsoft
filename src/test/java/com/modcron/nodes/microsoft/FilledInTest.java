@@ -147,9 +147,9 @@ class FilledInTest {
   }
 
   @Test
-  void variablesAndSecretsCountAsTheAuthorsText() throws Exception {
+  void aDotDotWrittenInTheSettingOrFromAVariableOrSecretIsTheAuthorsOwn() throws Exception {
     // the name goes into the body, so the address check does not refuse it first
-    for (String own : List.of("{{vars.up}}", "{{secrets.up}}")) {
+    for (String own : List.of("..", "{{vars.up}}", "{{secrets.up}}")) {
       graph.seen.clear();
       var config = Map.of("service", "conn", "operation", "create-folder", "itemId", "I1");
       var with = new java.util.HashMap<String, Object>(config);

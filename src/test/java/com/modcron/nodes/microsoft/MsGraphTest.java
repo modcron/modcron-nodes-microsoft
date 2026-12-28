@@ -508,6 +508,8 @@ class MsGraphTest {
           b + "/me/.;x=1/y",
           b + "/me/drive/root:/Inbox/..:/content",
           b + "/me/drive/root:/Inbox/..%3A/content",
+          b + "/me/drive/root:/Inbox/..%3B:/content",
+          b + "/me/..%3bx=1/y",
           b + "/me/drive/root:/Inbox/%2e%2E:/children"
         }) {
       assertThatThrownBy(() -> client.checkAddress(bad))

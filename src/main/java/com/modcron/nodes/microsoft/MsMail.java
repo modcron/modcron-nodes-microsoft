@@ -518,7 +518,7 @@ public class MsMail implements ProcessNode<MsMail.Config> {
           m.put("name", name);
           if (!name.equals(original)) {
             m.put("originalName", original);
-            renamed.add("'" + original + "' is now '" + name + "'");
+            renamed.add("'" + shortened(original) + "' is now '" + shortened(name) + "'");
           }
           m.put("contentType", fields.getOrDefault("contentType", ""));
           m.put("size", bytes.length);
@@ -613,6 +613,13 @@ public class MsMail implements ProcessNode<MsMail.Config> {
       n++;
     }
     return stem + " (" + n + ")" + extension;
+  }
+
+  /** A name for the log: whoever sent the mail chose it, at any length. */
+  private static String shortened(String name) {
+    return name.codePointCount(0, name.length()) <= 80
+        ? name
+        : name.substring(0, name.offsetByCodePoints(0, 80)) + "…";
   }
 
   /** One log line for all of a mail's renamed attachments; the names come from outside. */

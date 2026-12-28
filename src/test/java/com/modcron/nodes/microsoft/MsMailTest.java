@@ -750,6 +750,18 @@ class MsMailTest {
   }
 
   @Test
+  void aVeryLongAttachmentNameIsCutInTheLogButNotInTheResult() throws Exception {
+    String name = "n".repeat(5000) + ".png";
+    mailWithAttachments(name, name);
+    var h = host(config("get-attachment"));
+    var got =
+        node.onMessage(TestMessage.of("{\"id\":\"m1\"}"), h).emissions().getFirst().message();
+    assertThat(h.logLines.getFirst()).contains("n".repeat(80) + "…").hasSizeLessThan(400);
+    assertThat(got.payload().get("attachments").get(1).get("originalName").asString())
+        .isEqualTo(name);
+  }
+
+  @Test
   void attachmentsOfDifferentNamesKeepThemAndNothingIsLogged() throws Exception {
     mailWithAttachments("one.png", "two.png");
     var h = host(config("get-attachment"));

@@ -697,10 +697,10 @@ final class GraphClient {
           "The access token is only sent to Graph (" + origin(base) + "), not to " + url);
     }
     String path = u.getRawPath() == null ? "" : u.getRawPath();
-    // Defence in depth: a server or proxy may decode an encoded /, \ or : into a separator, or drop
-    // a ;parameter from a segment, so those are undone before looking for . and .. segments.
+    // Defence in depth: a server or proxy may decode an encoded /, \, : or ; and may drop a
+    // ;parameter from a segment, so those are undone before looking for . and .. segments.
     String decoded =
-        path.replaceAll("(?i)%2f|%5c", "/").replaceAll("(?i)%3a", ":").replace('\\', '/');
+        path.replaceAll("(?i)%2f|%5c", "/").replaceAll("(?i)%3a|%3b", ";").replace('\\', '/');
     for (String segment : decoded.split("/", -1)) {
       String s = segment.replaceFirst("[;:].*", "").replaceAll("(?i)%2e", ".");
       if (s.equals(".") || s.equals("..")) {
