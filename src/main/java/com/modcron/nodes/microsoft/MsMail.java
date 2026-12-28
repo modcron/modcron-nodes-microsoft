@@ -5,6 +5,7 @@ import com.modcron.node.Attachment;
 import com.modcron.node.DraftView;
 import com.modcron.node.Field;
 import com.modcron.node.FieldKind;
+import com.modcron.node.Logger;
 import com.modcron.node.Message;
 import com.modcron.node.NodeError;
 import com.modcron.node.NodeHost;
@@ -13,8 +14,11 @@ import com.modcron.node.Outputs;
 import com.modcron.node.Problem;
 import com.modcron.node.ProcessNode;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.List;
+import java.util.Set;
+import java.util.function.Predicate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -38,7 +42,9 @@ import tools.jackson.databind.node.ObjectNode;
             + " graphStatus}: accepted by Microsoft for sending; a bounce comes later, by mail."
             + " Send adds the to, cc and bcc counts of what was posted and savedToSentItems;"
             + " forward the to count; the others the messageId. 'get attachment'"
-            + " also adds the file to the message as an attachment. Anything Graph rejects (not"
+            + " also adds the file to the message as an attachment; when a mail holds several of"
+            + " one name, the later ones get a number, such as image (2).png, and the result gives"
+            + " their originalName too. Anything Graph rejects (not"
             + " found, no access, bad request, throttling that does not clear after the retries)"
             + " goes to the error output with the status, Graph's error code and its message, and"
             + " so do a missing id or address, an attachment the message does not have and an"
@@ -324,7 +330,7 @@ public class MsMail implements ProcessNode<MsMail.Config> {
     Done done;
     // Attachments are read into working memory reserved for them first, and attached from there.
     try (Downloads into = new Downloads(host.memory(), host.simulating())) {
-      done = run(op, c, in, g, into);
+      done = run(op, c, in, g, into, host.log());
     } catch (GraphException e) {
       throw Support.fail(e);
     }
@@ -332,7 +338,8 @@ public class MsMail implements ProcessNode<MsMail.Config> {
     return Outputs.to("out", Support.write(out, c.resultPath(), done.json()));
   }
 
-  private Done run(String op, Config c, Message in, GraphClient g, Downloads into)
+  private Done run(
+      String op, Config c, Message in, GraphClient g, Downloads into, Logger log)
       throws GraphException, NodeError {
     String u = Support.user(c.mailbox(), in);
     int top = Support.top(c.top(), 25);
@@ -483,6 +490,8 @@ public class MsMail implements ProcessNode<MsMail.Config> {
         }
         Message out = in;
         ArrayNode meta = GraphClient.JSON.createArrayNode();
+        Set<String> given = new HashSet<>();
+        List<String> renamed = new ArrayList<>();
         for (int i = 0; i < ids.size(); i++) {
           Map<String, String> fields = new java.util.HashMap<>();
           // Graph's size is of the attachment as stored, a little more than its bytes: room for
@@ -495,15 +504,28 @@ public class MsMail implements ProcessNode<MsMail.Config> {
           if (bytes == null) {
             continue; // an item or reference attachment has no bytes
           }
-          String name = fields.getOrDefault("name", "attachment");
+          String original = fields.getOrDefault("name", "attachment");
+          // A second attachment of one name would replace the first on the message.
+          String name =
+              given.contains(original)
+                  ? numbered(original, n -> given.contains(n) || in.attachments().containsKey(n))
+                  : original;
+          given.add(name);
           String type = fields.getOrDefault("contentType", "application/octet-stream");
           out = into.attach(out, name, type, bytes);
           ObjectNode m = GraphClient.object();
           m.put("id", fields.getOrDefault("id", ids.get(i)));
           m.put("name", name);
+          if (!name.equals(original)) {
+            m.put("originalName", original);
+            renamed.add("'" + original + "' is now '" + name + "'");
+          }
           m.put("contentType", fields.getOrDefault("contentType", ""));
           m.put("size", bytes.length);
           meta.add(m);
+        }
+        if (!renamed.isEmpty()) {
+          log.info(renamedWords(renamed));
         }
         ObjectNode result = GraphClient.object();
         result.set("attachments", meta);
@@ -579,6 +601,28 @@ public class MsMail implements ProcessNode<MsMail.Config> {
   private static String folderId(String folder, Message in, String fallback) throws NodeError {
     String f = Support.text(folder, in);
     return f.isEmpty() ? fallback : f;
+  }
+
+  /** The first of {@code image (2).png}, {@code image (3).png} ... that is not taken. */
+  private static String numbered(String name, Predicate<String> taken) {
+    int dot = name.lastIndexOf('.');
+    String stem = dot > 0 ? name.substring(0, dot) : name;
+    String extension = dot > 0 ? name.substring(dot) : "";
+    int n = 2;
+    while (taken.test(stem + " (" + n + ")" + extension)) {
+      n++;
+    }
+    return stem + " (" + n + ")" + extension;
+  }
+
+  /** One log line for all of a mail's renamed attachments; the names come from outside. */
+  private static String renamedWords(List<String> renamed) {
+    int shown = Math.min(renamed.size(), 5);
+    String more = renamed.size() > shown ? ", and " + (renamed.size() - shown) + " more" : "";
+    return ("The mail has attachments of the same name, so the later ones got a number: "
+            + String.join(", ", renamed.subList(0, shown))
+            + more)
+        .replaceAll("\\p{Cntrl}", " ");
   }
 
   /** The Graph message object for send and create-draft. */

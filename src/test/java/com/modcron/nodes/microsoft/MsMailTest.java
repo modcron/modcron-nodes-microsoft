@@ -677,6 +677,89 @@ class MsMailTest {
     assertThat(one.attachments()).containsKey("one.txt");
   }
 
+  /** A mail m1 whose attachments a0, a1 ... have these names; the bytes of each are its id. */
+  private void mailWithAttachments(String... names) {
+    var list = GraphClient.JSON.createArrayNode();
+    for (int i = 0; i < names.length; i++) {
+      String id = "a" + i;
+      list.addObject().put("id", id).put("size", 2);
+      var one = GraphClient.object().put("id", id).put("name", names[i]);
+      one.put("contentType", "image/png").put("contentBytes", Support.base64(id.getBytes()));
+      graph.on("GET", "/me/messages/m1/attachments/" + id, Reply.ok(one.toString()));
+    }
+    graph.on(
+        "GET",
+        "/me/messages/m1/attachments",
+        Reply.ok(GraphClient.object().set("value", list).toString()));
+  }
+
+  /** The attachments of a message as name=text, in name order. */
+  private static List<String> contents(Message m) {
+    return m.attachments().entrySet().stream()
+        .map(e -> e.getKey() + "=" + new String(e.getValue().copyBytes()))
+        .sorted()
+        .toList();
+  }
+
+  /** Two attachments of one name: the second used to replace the first without a word. */
+  @Test
+  void attachmentsOfTheSameNameAreAllKeptAndTheResultSaysWhichIsWhich() throws Exception {
+    mailWithAttachments("image.png", "image.png", "image.png", "notes", "notes", ".env", ".env");
+    var got = runMessage(config("get-attachment"), TestMessage.of("{\"id\":\"m1\"}"));
+    assertThat(contents(got))
+        .containsExactlyInAnyOrder(
+            "image.png=a0",
+            "image (2).png=a1",
+            "image (3).png=a2",
+            "notes=a3",
+            "notes (2)=a4",
+            ".env=a5",
+            ".env (2)=a6");
+    var listed = got.payload().get("attachments");
+    assertThat(got.payload().get("count").asInt()).isEqualTo(7);
+    assertThat(listed.get(1).get("id").asString()).isEqualTo("a1");
+    assertThat(listed.get(1).get("name").asString()).isEqualTo("image (2).png");
+    assertThat(listed.get(1).get("originalName").asString()).isEqualTo("image.png");
+    assertThat(listed.get(0).has("originalName")).isFalse(); // it kept its name
+  }
+
+  @Test
+  void aNumberedNameNeverTakesTheNameOfAnotherAttachment() throws Exception {
+    mailWithAttachments("image (2).png", "image.png", "image.png", "image (4).png");
+    var in =
+        TestMessage.of("{\"id\":\"m1\"}")
+            .withAttachment("image (3).png", "image/png", "mine".getBytes());
+    assertThat(contents(runMessage(config("get-attachment"), in)))
+        .containsExactlyInAnyOrder(
+            "image (2).png=a0",
+            "image.png=a1",
+            "image (3).png=mine",
+            "image (4).png=a2",
+            "image (4) (2).png=a3");
+  }
+
+  @Test
+  void renamedAttachmentsAreLoggedInOneLineForTheMail() throws Exception {
+    mailWithAttachments("a\nb.png", "a\nb.png", "a\nb.png");
+    var h = host(config("get-attachment"));
+    node.onMessage(TestMessage.of("{\"id\":\"m1\"}"), h);
+    assertThat(h.logLines).hasSize(1);
+    assertThat(h.logLines.getFirst())
+        .contains("'a b.png' is now 'a b (2).png'", "'a b.png' is now 'a b (3).png'")
+        .doesNotContain("\n");
+  }
+
+  @Test
+  void attachmentsOfDifferentNamesKeepThemAndNothingIsLogged() throws Exception {
+    mailWithAttachments("one.png", "two.png");
+    var h = host(config("get-attachment"));
+    var got =
+        node.onMessage(TestMessage.of("{\"id\":\"m1\"}"), h).emissions().getFirst().message();
+    assertThat(contents(got)).containsExactly("one.png=a0", "two.png=a1");
+    assertThat(got.payload().toString()).doesNotContain("originalName");
+    assertThat(h.logLines).isEmpty();
+  }
+
   @Test
   void addsAttachmentsToAMessage() throws Exception {
     graph.on("POST", "/me/messages/m1/attachments", Reply.json(201, "{\"id\":\"new\"}"));
