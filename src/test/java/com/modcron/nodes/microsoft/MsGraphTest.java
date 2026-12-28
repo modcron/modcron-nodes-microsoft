@@ -377,6 +377,11 @@ class MsGraphTest {
   }
 
   @Test
+  void anAttachmentNameOneByteOverTheLimitIsRefused() {
+    refusedBeforeTheCall("x".repeat(256), "256 bytes");
+  }
+
+  @Test
   void anAttachmentNameOf255BytesWithSlashesIsKeptAsItIs() throws Exception {
     mailAnswer();
     String name = "a/b\\c" + "x".repeat(250);
