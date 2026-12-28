@@ -36,7 +36,7 @@ class JsonDepthTest {
 
   static MsGraph.Config get(String path, boolean paging) {
     return new MsGraph.Config(
-        "conn", "GET", path, null, null, null, null, null, null, paging, null, null, null);
+        "conn", "GET", path, null, null, null, null, null, null, paging, null, null, null, null, null);
   }
 
   com.modcron.node.Message run(MsGraph.Config c) throws Exception {

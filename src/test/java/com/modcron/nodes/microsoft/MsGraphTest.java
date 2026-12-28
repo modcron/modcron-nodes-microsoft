@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.modcron.node.Message;
 import com.modcron.node.NodeError;
 import com.modcron.nodes.microsoft.FakeGraph.Reply;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
@@ -33,7 +34,7 @@ class MsGraphTest {
 
   static MsGraph.Config config(String method, String path) {
     return new MsGraph.Config(
-        "conn", method, path, null, null, null, null, null, null, null, null, null, null);
+        "conn", method, path, null, null, null, null, null, null, null, null, null, null, null, null);
   }
 
   Message run(MsGraph.Config c, Message m) throws Exception {
@@ -59,7 +60,7 @@ class MsGraphTest {
             null,
             null,
             null,
-            null);
+            null, null, null);
     var m = run(c, TestMessage.of("{\"u\":\"u1\",\"f\":\"id,name\"}"));
     assertThat(m.payload().get("height").asInt()).isEqualTo(64);
     var s = graph.seen.getFirst();
@@ -84,7 +85,7 @@ class MsGraphTest {
             null,
             null,
             true,
-            "payload.answer");
+            "payload.answer", null, null);
     var m = run(c, TestMessage.of("{\"n\":1}"));
     assertThat(m.payload().get("answer").get("status").asInt()).isEqualTo(200);
     assertThat(m.payload().get("answer").get("body").has("responses")).isTrue();
@@ -107,7 +108,7 @@ class MsGraphTest {
                         + "/users?p=2\"}"));
     var c =
         new MsGraph.Config(
-            "conn", "GET", "/users", null, null, null, null, null, null, true, 1000, null, null);
+            "conn", "GET", "/users", null, null, null, null, null, null, true, 1000, null, null, null, null);
     assertThat(run(c, TestMessage.of("{}")).payload().get("count").asInt()).isEqualTo(3);
   }
 
@@ -134,7 +135,7 @@ class MsGraphTest {
             null,
             null,
             null,
-            null);
+            null, null, null);
     var m = run(put, TestMessage.of("{}").withAttachment("file", "text/plain", new byte[] {9, 9}));
     assertThat(m.payload().get("id").asString()).isEqualTo("f1");
     var s = graph.seen.getFirst();
@@ -157,7 +158,7 @@ class MsGraphTest {
         .isTrue();
     var beta =
         new MsGraph.Config(
-            "conn", "GET", "/me/x", "beta", null, null, null, null, null, null, null, null, null);
+            "conn", "GET", "/me/x", "beta", null, null, null, null, null, null, null, null, null, null, null);
     assertThatThrownBy(() -> run(beta, TestMessage.of("{}"))).isInstanceOf(NodeError.class);
     assertThat(graph.seen.getLast().path()).isEqualTo("/beta/me/x");
   }
@@ -171,11 +172,11 @@ class MsGraphTest {
         .hasMessageContaining("no path");
     var bad =
         new MsGraph.Config(
-            "conn", "POST", "/x", null, null, null, "{nope", null, null, null, null, null, null);
+            "conn", "POST", "/x", null, null, null, "{nope", null, null, null, null, null, null, null, null);
     assertThatThrownBy(() -> run(bad, TestMessage.of("{}"))).hasMessageContaining("not valid JSON");
     var noAtt =
         new MsGraph.Config(
-            "conn", "PUT", "/x", null, null, null, null, "missing", null, null, null, null, null);
+            "conn", "PUT", "/x", null, null, null, null, "missing", null, null, null, null, null, null, null);
     assertThatThrownBy(() -> run(noAtt, TestMessage.of("{}")))
         .hasMessageContaining("no attachment named missing");
   }
@@ -204,7 +205,7 @@ class MsGraphTest {
           Reply.ok("{\"value\":[{\"id\":1}],\"@odata.nextLink\":\"" + other.base() + "/users\"}"));
       var c =
           new MsGraph.Config(
-              "conn", "GET", "/users", null, null, null, null, null, null, true, 1000, null, null);
+              "conn", "GET", "/users", null, null, null, null, null, null, true, 1000, null, null, null, null);
       assertThatThrownBy(() -> run(c, TestMessage.of("{}")))
           .isInstanceOf(NodeError.class)
           .hasMessageContaining("only sent to Graph");
@@ -225,7 +226,7 @@ class MsGraphTest {
               null,
               null,
               null,
-              null);
+              null, null, null);
       assertThatThrownBy(() -> run(direct, TestMessage.of("{}")))
           .hasMessageContaining("only sent to Graph");
       assertThat(other.seen).isEmpty();
@@ -260,6 +261,90 @@ class MsGraphTest {
     var h = new TestHost<>(c);
     h.secrets.put("conn", "tok");
     return h;
+  }
+
+  // ------------------------------------------------ the attachment made from a file answer
+
+  static final byte[] MIME = "Subject: Hi\r\n\r\nText".getBytes(StandardCharsets.UTF_8);
+
+  private void mailAnswer() {
+    graph.on(
+        "GET",
+        "/me/messages/m1/\\$value",
+        s -> new Reply(200, MIME, Map.of("Content-Type", "text/plain")));
+  }
+
+  private static MsGraph.Config mail(String name, String contentType, Boolean wholeAnswer) {
+    return new MsGraph.Config(
+        "conn",
+        "GET",
+        "/me/messages/m1/$value",
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        wholeAnswer,
+        null,
+        name,
+        contentType);
+  }
+
+  @Test
+  void theAttachmentTakesTheGivenNameAndContentType() throws Exception {
+    mailAnswer();
+    var m =
+        run(
+            mail("{{payload.subject}}.eml", " message/rfc822 ", null),
+            TestMessage.of("{\"subject\":\"Hi\"}"));
+    assertThat(m.attachments()).containsOnlyKeys("Hi.eml");
+    assertThat(m.attachments().get("Hi.eml").contentType()).isEqualTo("message/rfc822");
+    assertThat(m.attachments().get("Hi.eml").copyBytes()).isEqualTo(MIME);
+    assertThat(m.payload().get("attachment").asString()).isEqualTo("Hi.eml");
+    assertThat(m.payload().get("contentType").asString()).isEqualTo("message/rfc822");
+    // With the whole answer, the headers stay Graph's own.
+    var whole =
+        run(mail("a.eml", "message/rfc822", true), TestMessage.of("{}")).payload();
+    assertThat(whole.get("body").get("attachment").asString()).isEqualTo("a.eml");
+    assertThat(whole.get("headers").get("content-type").asString()).isEqualTo("text/plain");
+  }
+
+  @Test
+  void aNameThatRendersEmptyMeansResponse() throws Exception {
+    mailAnswer();
+    var m = run(mail("{{payload.missing}}", "  ", null), TestMessage.of("{}"));
+    assertThat(m.attachments()).containsOnlyKeys("response");
+    assertThat(m.attachments().get("response").contentType()).isEqualTo("text/plain");
+    assertThat(m.payload().get("attachment").asString()).isEqualTo("response");
+  }
+
+  /** A node saved before the two attachment settings existed keeps what it did. */
+  @Test
+  void aSavedNodeWithoutTheAttachmentSettingsWorksAsBefore() throws Exception {
+    mailAnswer();
+    var saved =
+        GraphClient.JSON.readValue(
+            "{\"service\":\"conn\",\"method\":\"GET\",\"path\":\"/me/messages/m1/$value\"}",
+            MsGraph.Config.class);
+    var m = run(saved, TestMessage.of("{}"));
+    assertThat(m.attachments()).containsOnlyKeys("response");
+    assertThat(m.attachments().get("response").contentType()).isEqualTo("text/plain");
+    assertThat(m.payload().get("attachment").asString()).isEqualTo("response");
+    assertThat(m.payload().get("contentType").asString()).isEqualTo("text/plain");
+  }
+
+  @Test
+  void aBadPathInTheAttachmentNameFailsBeforeGraphIsCalled() {
+    mailAnswer();
+    assertThatThrownBy(() -> run(mail("{{bad path}}", null, null), TestMessage.of("{}")))
+        .isInstanceOf(NodeError.class);
+    assertThat(graph.seen).isEmpty();
+    assertThat(node.validate(mail("{{bad path}}", null, null), TestHost.draft(false, false, Set.of())))
+        .extracting(p -> p.field())
+        .containsExactly("attachmentName");
   }
 
   // ------------------------------------------------ templates in the path

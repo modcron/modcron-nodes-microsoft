@@ -34,7 +34,9 @@ import tools.jackson.databind.node.ObjectNode;
             + " encoded (write {{{path}}} for a value that is itself a path). The access token is"
             + " only ever sent to the Graph host. The answer's JSON is written to the result path"
             + " (or, with 'Whole answer', status, headers and body); an answer that is not JSON,"
-            + " such as a file, is added to the message as an attachment named response. With"
+            + " such as a file, is added to the message as an attachment, named response and with"
+            + " the content type the answer gives, unless 'Attachment name' or 'Attachment content"
+            + " type' say otherwise; the result gives its name. With"
             + " 'Follow paging' on, a GET collection is read page after page (up to 'Most items')"
             + " and written as {items, count}. Anything Graph rejects goes to the error output with"
             + " the status, Graph's error code and its message, and so do a missing path, a body"
@@ -145,7 +147,26 @@ public class MsGraph implements ProcessNode<MsGraph.Config> {
               kind = FieldKind.PATH,
               defaultValue = "\"payload\"",
               help = Help.RESULT_PATH)
-          String resultPath) {}
+          String resultPath,
+      @Field(
+              label = "Attachment name",
+              kind = FieldKind.TEXT,
+              templates = true,
+              defaultValue = "\"response\"",
+              help =
+                  "The name of the attachment made from an answer that is not JSON, such as a"
+                      + " file, for example {{payload.subject}}.eml. May contain a path in double"
+                      + " braces, such as {{payload.subject}}, read from the incoming message. If"
+                      + " it is empty, or empty once the paths are filled in, the name is"
+                      + " response. An attachment of the same name on the message is replaced.")
+          String attachmentName,
+      @Field(
+              label = "Attachment content type",
+              kind = FieldKind.TEXT,
+              help =
+                  "The content type of that attachment, for example message/rfc822 for a mail."
+                      + " Leave empty to use the answer's own.")
+          String attachmentContentType) {}
 
   @Override
   public Outputs onMessage(Message in, NodeHost<Config> host) throws NodeError {
@@ -157,6 +178,11 @@ public class MsGraph implements ProcessNode<MsGraph.Config> {
     String path = Support.graphPath(c.path(), in);
     if (path.isEmpty()) {
       throw new NodeError("There is no path");
+    }
+    // Rendered before the call: a bad path must not fail after Graph has already acted.
+    String attachmentName = Support.text(c.attachmentName(), in);
+    if (attachmentName.isEmpty()) {
+      attachmentName = "response";
     }
     GraphClient g = GraphClients.of(host, c.service(), "beta".equals(c.apiVersion()));
     Map<String, String> query = new LinkedHashMap<>();
@@ -209,11 +235,13 @@ public class MsGraph implements ProcessNode<MsGraph.Config> {
         } else if (type.isEmpty() || type.contains("json")) {
           answer = raw.answer();
         } else {
-          out = out.withAttachment("response", type, raw.body());
+          String attachmentType =
+              Support.blank(c.attachmentContentType()) ? type : c.attachmentContentType().strip();
+          out = out.withAttachment(attachmentName, attachmentType, raw.body());
           ObjectNode meta = GraphClient.object();
-          meta.put("contentType", type);
+          meta.put("contentType", attachmentType);
           meta.put("size", raw.body().length);
-          meta.put("attachment", "response");
+          meta.put("attachment", attachmentName);
           answer = meta;
         }
         if (Boolean.TRUE.equals(c.wholeAnswer())) {
@@ -241,6 +269,7 @@ public class MsGraph implements ProcessNode<MsGraph.Config> {
     }
     Support.checkGraphPath("path", c.path(), problems);
     Support.checkTemplate("body", c.body(), problems);
+    Support.checkTemplate("attachmentName", c.attachmentName(), problems);
     if (c.query() != null) {
       c.query().values().forEach(v -> Support.checkTemplate("query", v, problems));
     }
