@@ -751,12 +751,13 @@ class MsMailTest {
 
   @Test
   void aVeryLongAttachmentNameIsCutInTheLogButNotInTheResult() throws Exception {
-    String name = "n".repeat(5000) + ".png";
+    String emoji = "\uD83D\uDE00"; // two chars: after the one letter, a cut at 80 chars would halve one
+    String name = "n" + emoji.repeat(2500) + ".png";
     mailWithAttachments(name, name);
     var h = host(config("get-attachment"));
     var got =
         node.onMessage(TestMessage.of("{\"id\":\"m1\"}"), h).emissions().getFirst().message();
-    assertThat(h.logLines.getFirst()).contains("n".repeat(80) + "…").hasSizeLessThan(400);
+    assertThat(h.logLines.getFirst()).contains("'n" + emoji.repeat(79) + "…'").hasSizeLessThan(500);
     assertThat(got.payload().get("attachments").get(1).get("originalName").asString())
         .isEqualTo(name);
   }
