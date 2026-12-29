@@ -106,6 +106,21 @@ class FilledInTest {
         ".", "from payload.v, payload.w", "'..' segment");
   }
 
+  /** An empty value joins the two dots around it. The name goes into the body, not the address. */
+  @Test
+  void anEmptyValueBetweenTwoDotsIsRefused() {
+    refused(
+        files("create-folder", f -> f.name = ".{{payload.v}}."),
+        "", "'Name' from payload.v", "'..' segment");
+  }
+
+  /** A backslash before the braces writes them out: the author's text, not a value. */
+  @Test
+  void anEscapedPlaceholderIsTheAuthorsText() throws Exception {
+    run(files("create-folder", f -> f.name = "\\{{payload.v}}/{{payload.w}}"), "..");
+    assertThat(graph.seen.getFirst().body().get("name").asString()).isEqualTo("{{payload.v}}/.");
+  }
+
   @Test
   void onlyTheValueThatBringsTheDotDotIsNamed() {
     refused(
@@ -137,6 +152,14 @@ class FilledInTest {
     assertThat(graph.seen.getFirst().path()).endsWith("/me/drive/root:/Documents/a..b.docx");
     run(files("move", f -> f.destination = "{{payload.v}}"), "/Done");
     assertThat(graph.seen.getFirst().path()).endsWith("/me/drive/root:/Done");
+  }
+
+  @Test
+  void aFieldThatBeginsWithTheValueMayStartWithADriveOrAHost() throws Exception {
+    for (String v : List.of("C:x", "//host/x")) {
+      run(files("create-folder", f -> f.name = "{{payload.v}}"), v);
+      assertThat(graph.seen.getFirst().body().get("name").asString()).isEqualTo(v);
+    }
   }
 
   /** Fields the operation does not use, such as one left from another operation, are not looked at. */

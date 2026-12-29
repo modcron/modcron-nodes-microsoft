@@ -750,6 +750,23 @@ class MsMailTest {
   }
 
   @Test
+  void theLogNamesFiveOfSixRenamedAttachmentsAndCountsTheRest() throws Exception {
+    mailWithAttachments("a.png", "a.png", "a.png", "a.png", "a.png", "a.png", "a.png");
+    var h = host(config("get-attachment"));
+    node.onMessage(TestMessage.of("{\"id\":\"m1\"}"), h);
+    assertThat(h.logLines).hasSize(1);
+    assertThat(h.logLines.getFirst()).endsWith("'a.png' is now 'a (6).png', and 1 more");
+  }
+
+  @Test
+  void theLogNamesAllOfFiveRenamedAttachments() throws Exception {
+    mailWithAttachments("a.png", "a.png", "a.png", "a.png", "a.png", "a.png");
+    var h = host(config("get-attachment"));
+    node.onMessage(TestMessage.of("{\"id\":\"m1\"}"), h);
+    assertThat(h.logLines.getFirst()).endsWith("'a.png' is now 'a (6).png'");
+  }
+
+  @Test
   void aVeryLongAttachmentNameIsCutInTheLogButNotInTheResult() throws Exception {
     String emoji = "\uD83D\uDE00"; // two chars: after the one letter, a cut at 80 chars would halve one
     String name = "n" + emoji.repeat(2500) + ".png";
