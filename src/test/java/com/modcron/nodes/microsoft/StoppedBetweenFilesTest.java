@@ -308,7 +308,7 @@ class StoppedBetweenFilesTest {
     assertThat(err.error().what())
         .isEqualTo(
             "The node was stopped or changed, or it crashed, while it added files to the draft: 2 of 4 files were"
-                + " added. Files 3 to 4 were not added, and nothing was added again. If the server was killed or"
+                + " added. Files 3 and 4 were not added, and nothing was added again. If the server was killed or"
                 + " the node crashed, more may have been added than counted: look at the draft first. To complete"
                 + " it, add only the rest of the files.");
     assertThat(sends()).as("nothing was added again").isEqualTo(3);
@@ -325,6 +325,16 @@ class StoppedBetweenFilesTest {
     stopAndStart();
     assertThat(seen("err").poll(30, TimeUnit.SECONDS).error().what())
         .contains("1 of 2 files was added. File 2 was not added, and nothing");
+  }
+
+  @Test
+  void moreThanTwoFilesLeftAreSaidAsARange() throws Exception {
+    waitsAtRequest(3);
+    deploy(CONFIG);
+    send(files(5));
+    awaitTheWait();
+    stopAndStart();
+    assertThat(seen("err").poll(30, TimeUnit.SECONDS).error().what()).contains("Files 3 to 5 were not added");
   }
 
   @Test
@@ -458,13 +468,23 @@ class StoppedBetweenFilesTest {
   void aFileThatFailsAfterOthersSaysHowManyWereAddedAndLeavesNothingKept() throws Exception {
     AtomicInteger asked = new AtomicInteger();
     graph.on("POST", PATH, s -> asked.incrementAndGet() < 3
-        ? FakeGraph.Reply.json(201, "{\"id\":\"a\"}") : FakeGraph.Reply.error(400, "ErrorInvalid", "not this one"));
+        ? FakeGraph.Reply.json(201, "{\"id\":\"a\"}") : FakeGraph.Reply.error(400, "ErrorInvalid", "not this one."));
     deploy(CONFIG);
     send();
     assertThat(seen("err").poll(30, TimeUnit.SECONDS).error().what())
-        .startsWith("2 of 4 files were added to the draft; file 3 failed: ")
-        .contains("not this one");
+        .startsWith("2 of 4 files were added to the draft; file 3 (3.txt) failed: ")
+        .contains("not this one")
+        .doesNotContain("..")
+        .endsWith(". File 4 was not tried");
     assertThat(kept()).isEmpty();
+    asked.set(1); // the second of the next message is then refused
+    send(files(5));
+    assertThat(seen("err").poll(30, TimeUnit.SECONDS).error().what())
+        .startsWith("1 of 5 files was added to the draft; file 2 (2.txt) failed: ")
+        .endsWith(". Files 3 to 5 were not tried");
+    asked.set(1);
+    send(files(2));
+    assertThat(seen("err").poll(30, TimeUnit.SECONDS).error().what()).doesNotContain("not tried");
   }
 
   @Test

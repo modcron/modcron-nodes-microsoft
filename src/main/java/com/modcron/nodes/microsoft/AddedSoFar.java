@@ -50,7 +50,7 @@ final class AddedSoFar {
         soFar(kept)
             + (total - done == 1
                 ? ". File " + say(total) + " was not added"
-                : ". Files " + say(done + 1) + " to " + say(total) + " were not added")
+                : ". Files " + say(done + 1) + upTo(done + 1, total) + say(total) + " were not added")
             // the check comes before the instruction: whoever stops reading there must have seen it
             + ", and nothing was added again. If the server was killed or the node crashed, more may have been"
             + " added than counted: look at the draft first. To complete it, add only the rest of the files.");
@@ -64,6 +64,11 @@ final class AddedSoFar {
         + " of "
         + say(kept.path("total").asInt())
         + (done == 1 ? " files was added" : " files were added");
+  }
+
+  /** Between the first and the last of a range: "3 and 4", "3 to 5". */
+  static String upTo(int first, int last) {
+    return last - first == 1 ? " and " : " to ";
   }
 
   /** A number as people read it: 12,000. */

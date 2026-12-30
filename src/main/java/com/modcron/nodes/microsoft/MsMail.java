@@ -579,8 +579,11 @@ public class MsMail implements ProcessNode<MsMail.Config> {
                     + (before == 1 ? " files was" : " files were")
                     + " added to the draft; file "
                     + (before + 1)
-                    + " failed: "
-                    + why.getMessage(),
+                    + " ("
+                    + shortened(a.path("name").asString(""))
+                    + ") failed: "
+                    + why.getMessage().replaceFirst("\\.$", "") // Graph's words may end in a full stop
+                    + notTried(before + 2, all.size()),
                 why);
           }
         }
@@ -656,6 +659,15 @@ public class MsMail implements ProcessNode<MsMail.Config> {
       n++;
     }
     return stem + " (" + n + ")" + extension;
+  }
+
+  /** What became of the files after one that failed; nothing if there are none. */
+  private static String notTried(int first, int last) {
+    return first > last
+        ? ""
+        : first == last
+            ? ". File " + last + " was not tried"
+            : ". Files " + first + AddedSoFar.upTo(first, last) + last + " were not tried";
   }
 
   /** A name for the log: whoever sent the mail chose it, at any length. */
