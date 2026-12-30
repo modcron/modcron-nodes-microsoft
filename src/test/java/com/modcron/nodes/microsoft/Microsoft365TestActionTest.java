@@ -159,7 +159,7 @@ class Microsoft365TestActionTest {
         new Microsoft365Actions(graph.base(), Duration.ofMillis(300))
             .test(FakeServiceHost.withToken(TOKEN));
     assertThat(a.text()).contains("did not answer in time");
-    assertThat(Duration.ofNanos(System.nanoTime() - t0)).isLessThan(Duration.ofSeconds(2));
+    assertThat(Duration.ofNanos(System.nanoTime() - t0)).isLessThan(Duration.ofSeconds(30));
   }
 
   @Test

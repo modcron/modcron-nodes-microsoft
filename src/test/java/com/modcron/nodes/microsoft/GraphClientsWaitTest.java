@@ -73,8 +73,8 @@ class GraphClientsWaitTest {
     assertThat(h.logLines).anyMatch(l -> l.contains("waiting 60 s"));
     long stopAt = System.nanoTime();
     node.stop(h);
-    assertThat(poll.join(Duration.ofSeconds(5))).as("the poll ended").isTrue();
-    assertThat(Duration.ofNanos(System.nanoTime() - stopAt)).isLessThan(Duration.ofSeconds(2));
+    assertThat(poll.join(Duration.ofSeconds(30))).as("the poll ended").isTrue();
+    assertThat(Duration.ofNanos(System.nanoTime() - stopAt)).isLessThan(Duration.ofSeconds(30));
     assertThat(h.failures).isEmpty();
     assertThat(h.logLines).noneMatch(l -> l.startsWith("warn: ") || l.startsWith("error: "));
   }

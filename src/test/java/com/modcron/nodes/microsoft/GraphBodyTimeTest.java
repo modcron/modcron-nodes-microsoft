@@ -71,7 +71,7 @@ class GraphBodyTimeTest {
     stall = true;
     long t0 = System.nanoTime();
     assertThatThrownBy(() -> client().download("/me/drive/items/x/content"))
-        .isInstanceOf(NodeError.class)
+        .isInstanceOf(GraphClient.Unreachable.class) // for a poll, an outage
         .hasMessageContaining("stopped sending the answer")
         .hasMessageContaining("no more of the answer came for 1 s");
     assertThat((System.nanoTime() - t0) / 1_000_000).isBetween(900L, 6_000L);
