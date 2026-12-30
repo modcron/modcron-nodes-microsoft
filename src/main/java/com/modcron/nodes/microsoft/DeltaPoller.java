@@ -193,7 +193,7 @@ final class DeltaPoller {
           + " times, because more tries could lock the account; the alarm stays. Outages in between"
           + " do not reset that count, a poll that works does. Then sign in and reset the node (a"
           + " changed deploy, a server restart or a poll by hand that works also starts it again)."
-          + " If the node's context is full and the place cannot be saved, or the flow is backed up"
+          + " If the node's context is full and the place cannot be saved, or the flow has no room"
           + " and the server refuses a message, the alarm says so, the place stays where it was and"
           + " the next poll tries again. Either way nothing is lost.";
 
@@ -665,7 +665,7 @@ final class DeltaPoller {
                 + (unreachableTries + notNowTries)
                 + ", next in about "
                 + Math.max(wait.toSeconds(), every.toSeconds())
-                + " s): "
+                + " seconds): "
                 + error);
   }
 
@@ -689,7 +689,7 @@ final class DeltaPoller {
             error
                 + ". Someone must change something; next try in about "
                 + Math.max(wait.toSeconds(), every.toSeconds())
-                + " s.");
+                + " seconds.");
   }
 
   /** 2, 4, 8 ... s, spread by {@link #jitter}; the growth ends early enough to stay under max. */
