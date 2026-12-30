@@ -253,6 +253,15 @@ class MsGraphTest {
     // A file may be bigger (up to 50 MB), as the whole-file download is a separate call.
     var client = GraphClients.of(host(config("GET", "/file")), "conn");
     assertThat(client.download("/file")).hasSize(11 * 1024 * 1024);
+    graph.on(
+        "GET",
+        "/huge",
+        s ->
+            new Reply(
+                200,
+                new byte[51 * 1024 * 1024],
+                Map.of("Content-Type", "application/octet-stream")));
+    assertThatThrownBy(() -> client.download("/huge")).hasMessageContaining("larger than 50 MB");
     assertThat(GraphClient.origin("HTTPS://Graph.Microsoft.com/v1.0"))
         .isEqualTo("https://graph.microsoft.com:443");
   }

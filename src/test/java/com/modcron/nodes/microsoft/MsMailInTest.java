@@ -1206,15 +1206,33 @@ class MsMailInTest {
   }
 
   @ParameterizedTest(name = "{0} between: stops = {1}")
-  @CsvSource({"503, true", "404, false"})
-  void anOutageDoesNotResetTheCountOfRefusalsButAnOperatorsAnswerDoes(int between, boolean stops) {
+  @CsvSource({"500, true", "dropped, true", "404, false"})
+  void anOutageDoesNotResetTheCountOfRefusalsButAnOperatorsAnswerDoes(
+      String between, boolean stops) {
+    var now = new java.util.concurrent.atomic.AtomicReference<>("401");
     savedLinkAnswers(
-        // each refused poll asks twice
-        n -> n == 5 ? Reply.error(between, "x", "y") : REFUSED_TOKEN);
+        n -> {
+          // a whole poll gets the same answer, however often it asks
+          return switch (now.get()) {
+            case "401" -> REFUSED_TOKEN;
+            case "dropped" -> throw new RuntimeException("drop the connection");
+            default -> Reply.error(Integer.parseInt(now.get()), "x", "y");
+          };
+        });
     var h = started(new MsMailIn(), config("from-now", false));
     tick(h); // first run
-    for (int i = 0; i < 6; i++) {
+    for (int i = 1; i <= 6; i++) {
+      now.set(i == 3 ? between : "401");
       tick(h);
+      if (i == 3) {
+        assertThat(h.alarm)
+            .contains(
+                switch (between) {
+                  case "dropped" -> "has not reached Microsoft Graph since";
+                  case "500" -> "has had no usable answer from Microsoft Graph since";
+                  default -> "Check that what 'Test node' watches";
+                });
+      }
       h.advance(java.time.Duration.ofMinutes(15));
     }
     assertThat(h.logLines.stream().anyMatch(l -> l.startsWith("error: Polling has stopped")))
