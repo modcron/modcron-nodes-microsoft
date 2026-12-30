@@ -1412,9 +1412,9 @@ class MsMailInTest {
     var h =
         new TestHost<MsMailIn.Config>(config("from-now", false)) {
           @Override
-          public String accessToken(String serviceName) throws NodeError {
+          public String accessToken(String serviceName) throws com.modcron.node.NodeError {
             if (down.get()) {
-              throw new NodeError("the provider does not answer");
+              throw new com.modcron.node.NodeError("the provider does not answer");
             }
             return super.accessToken(serviceName);
           }
