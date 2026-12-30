@@ -44,6 +44,10 @@ class MsMailInTest {
     return new MsMailIn.Config("conn", "me", "inbox", 60, firstRun, deletions, null);
   }
 
+  static MsMailIn.Config every(int seconds) {
+    return new MsMailIn.Config("conn", "me", "inbox", seconds, "from-now", false, null);
+  }
+
   TestHost<MsMailIn.Config> started(MsMailIn node, MsMailIn.Config c) {
     var h = new TestHost<>(c);
     h.clock = clock;
@@ -1169,14 +1173,14 @@ class MsMailInTest {
     assertThat(h.alarm)
         .startsWith("Graph refused the sign-in of the service 'conn': Graph answered 401");
     for (int i = 2; i <= 5; i++) {
-      tick(h);
+      later(h);
     }
     assertThat(h.alarm)
         .startsWith(
             "Polling has stopped after 5 refused sign-ins: sign in on the service 'conn' again,"
-                + " and the trigger goes on by itself. If the sign-in is right, reset the node.");
+                + " and the trigger goes on by itself.");
     // what to do is inside what the server shows of an alarm
-    assertThat(h.alarm.indexOf("reset the node") + "reset the node".length()).isLessThan(200);
+    assertThat(h.alarm.indexOf("by itself") + "by itself".length()).isLessThan(200);
     assertThat(h.failures).isEmpty();
     int calls = graph.seen.size();
     h.alarm = null; // a disable ends the alarm in the engine
@@ -1225,14 +1229,14 @@ class MsMailInTest {
     tick(h); // first run
     refused.set(true);
     for (int i = 1; i < DeltaPoller.GIVE_UP_AFTER; i++) {
-      tick(h);
+      later(h);
     }
     String token = h.secrets.remove("conn");
     tick(h);
     tick(h);
     h.secrets.put("conn", token);
     assertThat(h.logLines).noneMatch(l -> l.contains("Polling has stopped"));
-    tick(h); // the fifth refusal
+    later(h); // the fifth refusal
     assertThat(h.alarm).startsWith("Polling has stopped after 5 refused sign-ins");
   }
 
@@ -1283,6 +1287,81 @@ class MsMailInTest {
         .hasSize(1);
   }
 
+  /** A tick after any wait between two tries is over. */
+  static void later(TestHost<?> h) {
+    h.advance(java.time.Duration.ofMinutes(15));
+    tick(h);
+  }
+
+  @Test
+  void theTriesAreSpreadOverTheSpanOfTheReleasedVersionAndOnlyThenItStops() {
+    var asked = new java.util.concurrent.atomic.AtomicInteger();
+    savedLinkAnswers(
+        n -> {
+          asked.set(n);
+          return REFUSED_TOKEN;
+        });
+    var h = started(new MsMailIn(), every(10));
+    tick(h); // first run
+    var tried = new java.util.ArrayList<Integer>();
+    for (int t = 0; t <= 900; t += 10) {
+      int before = asked.get();
+      tick(h);
+      if (asked.get() > before) {
+        tried.add(t);
+      }
+      h.advance(java.time.Duration.ofSeconds(10));
+    }
+    assertThat(tried).containsExactly(0, 10, 170, 330, 500);
+    assertThat(h.alarm).startsWith("Polling has stopped after 5 refused sign-ins");
+  }
+
+  @Test
+  void aCorrectedSignInIsTriedAtTheNextTickNotAfterTheWait() {
+    var refused = new java.util.concurrent.atomic.AtomicBoolean(true);
+    savedLinkAnswers(n -> refused.get() ? REFUSED_TOKEN : fine());
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h); // first run
+    tick(h);
+    tick(h); // the second refusal: now a wait of minutes
+    int calls = graph.seen.size();
+    tick(h);
+    assertThat(graph.seen).hasSize(calls);
+    refused.set(false);
+    h.secrets.put("conn", "another-token");
+    tick(h);
+    assertThat(graph.seen.size()).isGreaterThan(calls);
+    assertThat(h.alarm).isNull();
+  }
+
+  @Test
+  void atAnIntervalOfOneHundredAndFiftySecondsRefusalsNeverStopThePolling() {
+    var asked = new java.util.concurrent.atomic.AtomicInteger();
+    var refused = new java.util.concurrent.atomic.AtomicBoolean(true);
+    savedLinkAnswers(
+        n -> {
+          asked.set(n);
+          return refused.get() ? REFUSED_TOKEN : fine();
+        });
+    var h = started(new MsMailIn(), every(150));
+    tick(h); // first run
+    for (int i = 0; i < 12; i++) {
+      h.advance(java.time.Duration.ofSeconds(150));
+      tick(h);
+    }
+    assertThat(asked.get()).isEqualTo(24); // every tick: the call and its one repeat
+    String why =
+        "Graph refused the sign-in of the service 'conn'; the trigger tries again every 2 minutes"
+            + " 30 seconds.";
+    assertThat(h.alarm).startsWith(why);
+    assertThat(h.logLines).filteredOn(l -> l.startsWith("warn: " + why)).hasSize(1);
+    refused.set(false);
+    tick(h);
+    assertThat(h.alarm).isNull();
+    assertThat(h.logLines)
+        .contains("info: The sign-in of the service 'conn' is no longer refused");
+  }
+
   @Test
   void aNewSignInStartsAStoppedTriggerAgainWithoutAReset() {
     var refused = new java.util.concurrent.atomic.AtomicBoolean(true);
@@ -1290,7 +1369,7 @@ class MsMailInTest {
     var h = started(new MsMailIn(), config("from-now", false));
     tick(h); // first run
     for (int i = 0; i < DeltaPoller.GIVE_UP_AFTER; i++) {
-      tick(h);
+      later(h);
     }
     int calls = graph.seen.size();
     for (int i = 0; i < 30; i++) {
@@ -1316,7 +1395,7 @@ class MsMailInTest {
     var h = started(new MsMailIn(), config("from-now", false));
     tick(h); // first run
     for (int i = 0; i < DeltaPoller.GIVE_UP_AFTER; i++) {
-      tick(h);
+      later(h);
     }
     int before = asked.get();
     h.secrets.put("conn", "another-token");
@@ -1340,10 +1419,10 @@ class MsMailInTest {
     var h = started(new MsMailIn(), config("from-now", false));
     tick(h); // first run
     for (int i = 1; i < DeltaPoller.GIVE_UP_AFTER; i++) {
-      tick(h);
+      later(h);
     }
     h.secrets.put("conn", "another-token");
-    tick(h);
+    later(h);
     assertThat(h.alarm).startsWith("Polling has stopped after 5 refused sign-ins");
   }
 
@@ -1355,7 +1434,7 @@ class MsMailInTest {
     var h = started(new MsMailIn(), config("from-now", false));
     tick(h); // first run
     for (int i = 0; i < DeltaPoller.GIVE_UP_AFTER; i++) {
-      tick(h);
+      later(h);
     }
     answer.set(Reply.error(status, "x", "y"));
     h.secrets.put("conn", "another-token");
@@ -1383,7 +1462,7 @@ class MsMailInTest {
     host.set(h);
     tick(h); // first run
     for (int i = 0; i < DeltaPoller.GIVE_UP_AFTER; i++) {
-      tick(h);
+      later(h);
     }
     assertThat(h.alarm).startsWith("Polling has stopped");
     int calls = graph.seen.size();
@@ -1398,7 +1477,7 @@ class MsMailInTest {
     var h = started(new MsMailIn(), config("from-now", false));
     tick(h); // first run
     for (int i = 0; i < DeltaPoller.GIVE_UP_AFTER; i++) {
-      tick(h);
+      later(h);
     }
     h.secrets.remove("conn");
     int calls = graph.seen.size();
@@ -1420,7 +1499,7 @@ class MsMailInTest {
     var node = new MsMailIn();
     var h = started(node, config("from-now", false));
     for (int i = 0; i < 6; i++) {
-      tick(h);
+      later(h);
     }
     org.junit.jupiter.api.Assertions.assertThrows(
         com.modcron.node.NodeError.class, () -> node.trigger(h, null));

@@ -159,8 +159,23 @@ final class DeltaPoller {
   private final java.util.concurrent.CountDownLatch stopping =
       new java.util.concurrent.CountDownLatch(1);
 
-  /** How many refused sign-ins stop the polling. */
+  /** How many refused sign-ins, at the least, stop the polling. */
   static final int GIVE_UP_AFTER = 5;
+
+  /*
+   * How long refusals go on before the polling stops, and from which interval it never stops: what
+   * the engine's restarts gave Microsoft 0.6.4, kept so that no update gives up sooner; these are
+   * not chosen values. 0.6.4 had 16 intervals and 331 seconds below 150 seconds, and no end from
+   * there on.
+   */
+  static final Duration NO_END_FROM = Duration.ofSeconds(150);
+
+  private static final int SPAN_INTERVALS = 16;
+  private static final Duration SPAN_REST = Duration.ofSeconds(331);
+
+  /* The first retry comes after one interval, the others this many intervals and seconds apart. */
+  private static final int APART_INTERVALS = 5;
+  private static final Duration APART_REST = Duration.ofSeconds(110);
 
   /** The longest wait between two polls while Graph cannot be reached. */
   static final Duration MAX_UNREACHABLE_WAIT = Duration.ofMinutes(1);
@@ -188,17 +203,18 @@ final class DeltaPoller {
           + " something (403: no rights; 404 or 410: the folder, list or calendar is not there; any"
           + " other refused request; one item too large that cannot be skipped) it tries again at"
           + " most every 5 minutes and goes on by itself once that is put right. A node interval"
-          + " longer than these waits wins. The trigger is never reported as failed. It stops"
-          + " polling only when Microsoft refuses the sign-in (401) 5 times, because more tries"
-          + " could lock the account; the alarm stays. A service that is not signed in (never, or"
-          + " signed out) counts nothing: the node calls nothing at Microsoft, its alarm says to"
-          + " sign in, and it goes on by itself after that. Outages in between"
-          + " do not reset that count, a poll that works does. Once it has ended its polling, it"
-          + " asks the Modcron server for the access token each interval. A new one (a new"
-          + " sign-in, or a renewal) gets one try: if it works, polling goes on; if it is refused,"
-          + " the polling stays ended. If the sign-in is right, reset the node (a deploy that"
-          + " changes the node, a restart of the server or a poll by hand that works also starts it"
-          + " again)."
+          + " longer than these waits wins. The trigger is never reported as failed. When"
+          + " Microsoft refuses the sign-in (401), the alarm says so. With an interval below 150"
+          + " seconds it tries again after one interval, then less often, and stops polling after 5"
+          + " or more refusals over 16 intervals and 331 seconds (about 8 minutes at 10 seconds,"
+          + " 21 at 60), because more tries could lock the account. With a longer interval it never"
+          + " stops. A service that is not signed in (never, or signed out) counts nothing: the node"
+          + " calls nothing at Microsoft, its alarm says to sign in, and it goes on by itself after"
+          + " that. Outages in between do not reset the count, a poll that works does. A new access"
+          + " token (a new sign-in, or a renewal) is tried at the next tick; once the polling has"
+          + " ended it gets one try: if it works, polling goes on; if it is refused, the polling"
+          + " stays ended. A reset, a deploy that changes the node, a restart of the server or a"
+          + " poll by hand that works also starts it again."
           + " If the node's context is full and the place cannot be saved, or the flow has no room"
           + " and the server refuses a message, the alarm says so, the place stays where it was and"
           + " the next poll tries again. Either way nothing is lost.";
@@ -237,6 +253,15 @@ final class DeltaPoller {
 
   /** Refused sign-ins since the last poll that got further (under the lock). */
   private int signInsRefused;
+
+  /** When the first of those refusals was polled for. */
+  private java.time.Instant firstRefused;
+
+  /** The alarm of the last refusal, raised again while the next try waits. */
+  private String refusalAlarm;
+
+  /** {@link #notBefore} is the wait between two tries of a refused sign-in, not an outage's. */
+  private boolean waitingOnRefusal;
 
   /** Given up on the sign-in: ticks do not poll. A poll by hand that works ends it. */
   private boolean gaveUp;
@@ -413,14 +438,21 @@ final class DeltaPoller {
     java.time.Instant began = host.now();
     polling = Thread.currentThread();
     try {
-      if (gaveUp && !hasAnotherToken()) {
+      if (gaveUp && !hasAnotherToken(gaveUpAlarm)) {
         return;
+      }
+      if (!gaveUp && waitingOnRefusal && notBefore != null && began.isBefore(notBefore)) {
+        if (!hasAnotherToken(refusalAlarm)) {
+          return;
+        }
+        notBefore = null; // a sign-in may have been put right: tried now, the count stays
       }
       if (stopped || notBefore != null && began.isBefore(notBefore)) {
         return;
       }
       skippedNow.clear();
       boolean hadGivenUp = gaveUp;
+      boolean refusedWithoutEnd = signInsRefused > 0 && every.compareTo(NO_END_FROM) >= 0;
       round();
       if (stopped) {
         return; // stopped part-way: the poll saved nothing after the stop
@@ -429,6 +461,9 @@ final class DeltaPoller {
       if (hadGivenUp) {
         host.log()
             .info("The service '" + spec.service() + "' has a new sign-in: polling again");
+      } else if (refusedWithoutEnd) {
+        host.log()
+            .info("The sign-in of the service '" + spec.service() + "' is no longer refused");
       }
       reportAccountChange(); // and raises it again if this poll found a different account
       reportSkips(); // or skipped an item
@@ -571,6 +606,7 @@ final class DeltaPoller {
     signInsRefused = 0;
     gaveUp = false;
     saidSignedOut = false;
+    waitingOnRefusal = false;
   }
 
   /**
@@ -593,6 +629,9 @@ final class DeltaPoller {
       signInsRefused = 0;
       gaveUp = false;
     }
+    if (trouble != Trouble.SIGN_IN) {
+      waitingOnRefusal = false;
+    }
     if (trouble != Trouble.SIGNED_OUT) {
       saidSignedOut = false;
     }
@@ -602,7 +641,7 @@ final class DeltaPoller {
       endOutage();
     }
     switch (trouble) {
-      case SIGN_IN -> signIn(error, cause);
+      case SIGN_IN -> signIn(error, cause, began);
       case SIGNED_OUT -> signedOut();
       case UNREACHABLE ->
           outage(error, cause, began, trouble, backoff(++unreachableTries, MAX_UNREACHABLE_WAIT));
@@ -613,11 +652,12 @@ final class DeltaPoller {
   }
 
   /**
-   * For a trigger that has given up: whether the server now has another access token than the one
-   * refused, which is worth one poll (a new sign-in, or a renewal). Asking the server sends
-   * nothing to Graph, so an outage neither begins nor ends here. Says why not in the alarm.
+   * After a refusal: whether the server now has another access token than the one refused, which is
+   * worth a poll (a new sign-in, or a renewal). Asking the server sends nothing to Graph, so an
+   * outage neither begins nor ends here. If not, {@code standing} is raised again, or the
+   * signed-out alarm.
    */
-  private boolean hasAnotherToken() {
+  private boolean hasAnotherToken(String standing) {
     try {
       String token = GraphClients.tokens(host, GraphClients.name(spec.service())).accessToken();
       if (!java.security.MessageDigest.isEqual(hash(token), refused)) {
@@ -633,7 +673,7 @@ final class DeltaPoller {
     } catch (NodeError | TriggerDisabled e) {
       // no token for now: the next tick asks again
     }
-    raiseUnlessStale(gaveUpAlarm);
+    raiseUnlessStale(standing);
     return false;
   }
 
@@ -669,50 +709,98 @@ final class DeltaPoller {
   }
 
   /**
-   * The sign-in was refused. The alarm at once; after {@link #GIVE_UP_AFTER} the ticks stop
-   * polling. Not {@code host.fail}: the engine starts a failed trigger again by itself, which would
-   * sign in again each time and end the alarm.
+   * The sign-in was refused. The alarm at once. Below {@link #NO_END_FROM} the ticks stop polling
+   * after {@link #GIVE_UP_AFTER} refusals that also cover the span, the tries spread over it; from
+   * there on the trigger never stops. Not {@code host.fail}: the engine starts a failed trigger
+   * again by itself, which would sign in again each time and end the alarm.
    */
-  private void signIn(String error, Exception cause) {
+  private void signIn(String error, Exception cause, java.time.Instant began) {
     String used = signedWith;
     if (used != null) {
       // taken before the call was made: a sign-in that came meanwhile still counts as new
       refused = hash(used);
     }
+    notBefore = null;
+    waitingOnRefusal = false;
     if (gaveUp) {
-      notBefore = null;
       host.alarm(gaveUpAlarm);
       host.log()
           .debug("The new token of the service '" + spec.service() + "' was refused: " + error);
       return;
     }
-    signInsRefused++;
-    notBefore = null; // a sign-in can come through any time: poll at the normal interval
-    String why = "Graph refused the sign-in of the service '" + spec.service() + "': " + error;
-    if (signInsRefused < GIVE_UP_AFTER) {
-      host.alarm(why);
-      host.log()
-          .warn(
-              why
-                  + " (poll "
-                  + signInsRefused
-                  + " of "
-                  + GIVE_UP_AFTER
-                  + " before the trigger stops polling)");
+    if (++signInsRefused == 1) {
+      firstRefused = began;
+    }
+    if (every.compareTo(NO_END_FROM) >= 0) {
+      refusedWithoutEnd(error);
       return;
     }
+    Duration whole = every.multipliedBy(SPAN_INTERVALS).plus(SPAN_REST);
+    if (signInsRefused >= GIVE_UP_AFTER
+        && Duration.between(firstRefused, began).compareTo(whole) >= 0) {
+      giveUp(error, cause);
+      return;
+    }
+    refusalAlarm = "Graph refused the sign-in of the service '" + spec.service() + "': " + error;
+    host.alarm(refusalAlarm);
+    host.log()
+        .warn(
+            refusalAlarm
+                + " (refusal "
+                + signInsRefused
+                + "; the trigger stops polling after "
+                + GIVE_UP_AFTER
+                + " or more over "
+                + words(whole)
+                + ")");
+    if (signInsRefused >= GIVE_UP_AFTER - 1) {
+      notBefore = firstRefused.plus(whole); // the last try comes when the span is over
+      waitingOnRefusal = true;
+    } else if (signInsRefused > 1) {
+      waitAfter(began, every.multipliedBy(APART_INTERVALS).plus(APART_REST));
+      waitingOnRefusal = true;
+    }
+  }
+
+  private void refusedWithoutEnd(String error) {
+    refusalAlarm =
+        "Graph refused the sign-in of the service '"
+            + spec.service()
+            + "'; the trigger tries again every "
+            + words(every)
+            + ". ("
+            + error
+            + ")";
+    host.alarm(refusalAlarm);
+    if (signInsRefused == 1) {
+      host.log().warn(refusalAlarm);
+    } else {
+      host.log().debug(refusalAlarm);
+    }
+  }
+
+  private void giveUp(String error, Exception cause) {
     // The cause last: the server cuts a long alarm at its end.
     gaveUpAlarm =
         "Polling has stopped after "
             + signInsRefused
             + " refused sign-ins: sign in on the service '"
             + spec.service()
-            + "' again, and the trigger goes on by itself. If the sign-in is right, reset the node. ("
+            + "' again, and the trigger goes on by itself. ("
             + error
             + ")";
     gaveUp = true;
     host.alarm(gaveUpAlarm);
     host.log().error(gaveUpAlarm, cause);
+  }
+
+  /** "8 minutes 11 seconds", "1 minute", "45 seconds". */
+  static String words(Duration d) {
+    long m = d.toMinutes();
+    int s = d.toSecondsPart();
+    String minutes = m == 0 ? "" : m + (m == 1 ? " minute" : " minutes");
+    String seconds = s == 0 ? "" : s + (s == 1 ? " second" : " seconds");
+    return (minutes + " " + seconds).strip();
   }
 
   /**

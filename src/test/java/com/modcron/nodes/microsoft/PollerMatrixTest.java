@@ -241,7 +241,9 @@ class PollerMatrixTest {
           h.disable();
         }
         boolean alarmDuring = false;
-        for (int i = 0; i < 7; i++) {
+        // refusals stop the polling only when they cover the span: 21 minutes 31 seconds here
+        int ticks = c.expect() == Expect.SIGN_IN ? 40 : 7;
+        for (int i = 0; i < ticks; i++) {
           h.advance(ADVANCE);
           settle(h);
           alarmDuring |= h.alarm() != null;
