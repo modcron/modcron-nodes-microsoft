@@ -321,6 +321,26 @@ public class MsMail implements ProcessNode<MsMail.Config> {
 
   @Override
   public Outputs onMessage(Message in, NodeHost<Config> host) throws NodeError {
+    // before the service is asked for or any field is read: whatever has changed since, those files are added
+    AddedSoFar.refuseIfCut(host, in);
+    boolean saidByTheMessage = false;
+    try {
+      Outputs out = handle(in, host);
+      saidByTheMessage = true;
+      return out;
+    } catch (NodeError | com.modcron.node.Overloaded e) {
+      saidByTheMessage = true;
+      AddedSoFar.forget(host, in); // the message leaves by the error output, in words of its own
+      throw e;
+    } finally {
+      if (!saidByTheMessage) {
+        AddedSoFar.log(host, in);
+      }
+    }
+    // anything else thrown (the engine ending a wait, a crash it may retry) keeps what was added
+  }
+
+  private Outputs handle(Message in, NodeHost<Config> host) throws NodeError {
     Config c = host.config();
     String op = c.operation() == null ? "list" : c.operation();
     if (!OPERATIONS.contains(op)) {
@@ -330,7 +350,7 @@ public class MsMail implements ProcessNode<MsMail.Config> {
     Done done;
     // Attachments are read into working memory reserved for them first, and attached from there.
     try (Downloads into = new Downloads(host.memory(), host.simulating())) {
-      done = run(op, c, in, g, into, host.log());
+      done = run(op, c, in, g, into, host);
     } catch (GraphException e) {
       throw Support.fail(e);
     }
@@ -339,8 +359,9 @@ public class MsMail implements ProcessNode<MsMail.Config> {
   }
 
   private Done run(
-      String op, Config c, Message in, GraphClient g, Downloads into, Logger log)
+      String op, Config c, Message in, GraphClient g, Downloads into, NodeHost<Config> host)
       throws GraphException, NodeError {
+    Logger log = host.log();
     String u = Support.user(c.mailbox(), in);
     int top = Support.top(c.top(), 25);
     switch (op) {
@@ -540,8 +561,30 @@ public class MsMail implements ProcessNode<MsMail.Config> {
           throw new NodeError("There is no attachment to add");
         }
         for (JsonNode a : all) {
-          added.add(g.post(path, a));
+          int before = added.size();
+          if (before > 0) {
+            AddedSoFar.keep(host, in, before, all.size());
+          }
+          try {
+            added.add(g.post(path, a));
+          } catch (GraphException | NodeError e) {
+            if (before == 0) {
+              throw e;
+            }
+            NodeError why = e instanceof GraphException ge ? Support.fail(ge) : (NodeError) e;
+            throw new NodeError(
+                before
+                    + " of "
+                    + all.size()
+                    + (before == 1 ? " files was" : " files were")
+                    + " added to the draft; file "
+                    + (before + 1)
+                    + " failed: "
+                    + why.getMessage(),
+                why);
+          }
         }
+        AddedSoFar.forget(host, in);
         ObjectNode result = GraphClient.object();
         result.set("attachments", added);
         result.put("count", added.size());
