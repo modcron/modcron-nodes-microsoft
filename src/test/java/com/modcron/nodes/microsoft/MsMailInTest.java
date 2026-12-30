@@ -1174,7 +1174,7 @@ class MsMailInTest {
     assertThat(h.alarm)
         .startsWith(
             "Polling has stopped after 5 refused sign-ins: sign in on the service 'conn' again,"
-                + " and the trigger goes on by itself. If the sign-in was right, reset the node.");
+                + " and the trigger goes on by itself. If the sign-in is right, reset the node.");
     // what to do is inside what the server shows of an alarm
     assertThat(h.alarm.indexOf("reset the node") + "reset the node".length()).isLessThan(200);
     assertThat(h.failures).isEmpty();
@@ -1305,31 +1305,66 @@ class MsMailInTest {
   }
 
   @Test
-  void aNewSignInThatIsRefusedTooGetsFiveTriesOfItsOwn() {
+  void aNewTokenBuysOneTryAfterTheStopAndARefusalKeepsItStoppedQuietly() {
     var asked = new java.util.concurrent.atomic.AtomicInteger();
+    var refused = new java.util.concurrent.atomic.AtomicBoolean(true);
     savedLinkAnswers(
         n -> {
           asked.set(n);
-          return REFUSED_TOKEN;
+          return refused.get() ? REFUSED_TOKEN : fine();
         });
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h); // first run
+    for (int i = 0; i < DeltaPoller.GIVE_UP_AFTER; i++) {
+      tick(h);
+    }
+    int before = asked.get();
+    h.secrets.put("conn", "another-token");
+    for (int i = 0; i < 4; i++) {
+      tick(h);
+    }
+    assertThat(asked.get() - before).isEqualTo(2); // one poll: the call and its one repeat
+    assertThat(h.alarm).startsWith("Polling has stopped after 5 refused sign-ins");
+    assertThat(h.logLines).filteredOn(l -> l.startsWith("error: Polling has stopped")).hasSize(1);
+    refused.set(false);
+    h.secrets.put("conn", "a-third-token");
+    tick(h);
+    assertThat(h.alarm).isNull();
+    assertThat(h.logLines)
+        .contains("info: The service 'conn' has a new sign-in: polling again");
+  }
+
+  @Test
+  void aRenewedTokenDoesNotStartTheCountAgain() {
+    savedLinkAnswers(n -> REFUSED_TOKEN);
     var h = started(new MsMailIn(), config("from-now", false));
     tick(h); // first run
     for (int i = 1; i < DeltaPoller.GIVE_UP_AFTER; i++) {
       tick(h);
     }
-    h.secrets.put("conn", "another-token"); // before the trigger gave up: the count starts again
-    for (int i = 1; i < DeltaPoller.GIVE_UP_AFTER; i++) {
-      tick(h);
-    }
-    assertThat(h.logLines).noneMatch(l -> l.contains("Polling has stopped"));
+    h.secrets.put("conn", "another-token");
     tick(h);
     assertThat(h.alarm).startsWith("Polling has stopped after 5 refused sign-ins");
-    int calls = asked.get();
-    h.secrets.put("conn", "a-third-token");
-    for (int i = 0; i < DeltaPoller.GIVE_UP_AFTER + 3; i++) {
+  }
+
+  @ParameterizedTest(name = "{0} at the one try")
+  @CsvSource({"500", "404"})
+  void aTryWithANewTokenThatGetsNoVerdictGoesOnLater(int status) {
+    var answer = new java.util.concurrent.atomic.AtomicReference<>(REFUSED_TOKEN);
+    savedLinkAnswers(n -> answer.get());
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h); // first run
+    for (int i = 0; i < DeltaPoller.GIVE_UP_AFTER; i++) {
       tick(h);
     }
-    assertThat(asked.get() - calls).isEqualTo(2 * DeltaPoller.GIVE_UP_AFTER);
+    answer.set(Reply.error(status, "x", "y"));
+    h.secrets.put("conn", "another-token");
+    tick(h);
+    assertThat(h.alarm).doesNotStartWith("Polling has stopped");
+    answer.set(fine());
+    h.advance(java.time.Duration.ofMinutes(15));
+    tick(h);
+    assertThat(h.alarm).isNull();
   }
 
   @Test
@@ -1370,7 +1405,8 @@ class MsMailInTest {
     tick(h);
     tick(h);
     assertThat(graph.seen).hasSize(calls);
-    assertThat(h.alarm).startsWith("Polling has stopped");
+    assertThat(h.alarm).isEqualTo(SIGNED_OUT);
+    assertThat(h.logLines).noneMatch(l -> l.contains("reached Microsoft Graph again"));
     refused.set(false);
     h.secrets.put("conn", "another-token");
     tick(h);
