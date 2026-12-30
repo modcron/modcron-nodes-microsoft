@@ -434,7 +434,8 @@ class StoppedBetweenFilesTest {
     awaitTheWait();
     clock.pass(AddedSoFar.KEPT.plusDays(1));
     stopAndStart();
-    assertThat(seen("err").poll(30, TimeUnit.SECONDS)).isNotNull();
+    // the words count: without them the message would leave here too, as its files are not in this engine
+    assertThat(seen("err").poll(30, TimeUnit.SECONDS).error().what()).contains("2 of 4 files were added");
     assertThat(sends()).isEqualTo(3);
   }
 
