@@ -112,7 +112,7 @@ class StoppedBetweenFilesTest {
     public void trigger(TriggerHost<Config> host, JsonNode payload) {
       Message m = host.newMessage(payload);
       for (int i = 1; i <= payload.path("files").asInt(); i++) {
-        m = m.withAttachment(i + ".txt", "text/plain", ("file " + i).getBytes(StandardCharsets.UTF_8));
+        m = m.withAttachment(i + payload.path("name").asString(".txt"), "text/plain", ("file " + i).getBytes(StandardCharsets.UTF_8));
       }
       host.emit("out", m);
     }
@@ -483,8 +483,11 @@ class StoppedBetweenFilesTest {
         .startsWith("1 of 5 files was added to the draft; file 2 (2.txt) failed: ")
         .endsWith(". Files 3 to 5 were not tried");
     asked.set(1);
-    send(files(2));
-    assertThat(seen("err").poll(30, TimeUnit.SECONDS).error().what()).doesNotContain("not tried");
+    send("{\"files\":2,\"name\":\"a\\nb.txt\"}");
+    assertThat(seen("err").poll(30, TimeUnit.SECONDS).error().what())
+        .contains("file 2 (2a b.txt) failed: ")
+        .doesNotContain("\n")
+        .doesNotContain("not tried");
   }
 
   @Test

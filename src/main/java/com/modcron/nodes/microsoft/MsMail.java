@@ -580,7 +580,8 @@ public class MsMail implements ProcessNode<MsMail.Config> {
                     + " added to the draft; file "
                     + (before + 1)
                     + " ("
-                    + shortened(a.path("name").asString(""))
+                    // from outside: a line break in it must not begin a line in the log
+                    + shortened(a.path("name").asString("")).replaceAll("\\p{Cntrl}", " ")
                     + ") failed: "
                     + why.getMessage().replaceFirst("\\.$", "") // Graph's words may end in a full stop
                     + notTried(before + 2, all.size()),
