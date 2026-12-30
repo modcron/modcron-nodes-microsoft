@@ -1213,6 +1213,71 @@ class MsMailInTest {
     assertThat(h.alarm).isNull();
   }
 
+  static final String SIGNED_OUT =
+      "Microsoft 365 is not signed in: open the service 'conn' in Settings › Services and"
+          + " press Sign in. The trigger goes on by itself after that.";
+
+  @Test
+  void theCountOfRefusalsIsKeptOverASignedOutSpell() {
+    var refused = new java.util.concurrent.atomic.AtomicBoolean();
+    savedLinkAnswers(n -> refused.get() ? REFUSED_TOKEN : fine());
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h); // first run
+    refused.set(true);
+    for (int i = 1; i < DeltaPoller.GIVE_UP_AFTER; i++) {
+      tick(h);
+    }
+    String token = h.secrets.remove("conn");
+    tick(h);
+    tick(h);
+    h.secrets.put("conn", token);
+    assertThat(h.logLines).noneMatch(l -> l.contains("Polling has stopped"));
+    tick(h); // the fifth refusal
+    assertThat(h.alarm).startsWith("Polling has stopped after 5 refused sign-ins");
+  }
+
+  @Test
+  void everySignedOutPollRaisesTheAlarmAndEverySpellIsSaidInTheLogAgain() {
+    var answer = new java.util.concurrent.atomic.AtomicReference<>(fine());
+    savedLinkAnswers(n -> answer.get());
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h); // first run
+    String token = h.secrets.remove("conn");
+    tick(h);
+    h.alarm = null; // a disable ends the alarm in the engine
+    tick(h);
+    assertThat(h.alarm).isEqualTo(SIGNED_OUT);
+    assertThat(h.logLines).filteredOn(l -> l.equals("warn: " + SIGNED_OUT)).hasSize(1);
+    h.secrets.put("conn", token);
+    tick(h); // a poll that works
+    h.secrets.remove("conn");
+    tick(h);
+    assertThat(h.logLines).filteredOn(l -> l.equals("warn: " + SIGNED_OUT)).hasSize(2);
+    h.secrets.put("conn", token);
+    answer.set(Reply.error(404, "x", "y")); // other trouble, no poll that works
+    tick(h);
+    h.advance(java.time.Duration.ofMinutes(15));
+    h.secrets.remove("conn");
+    tick(h);
+    assertThat(h.logLines).filteredOn(l -> l.equals("warn: " + SIGNED_OUT)).hasSize(3);
+  }
+
+  @Test
+  void aServiceSignedOutDuringAnOutageEndsTheOutage() {
+    var answer = new java.util.concurrent.atomic.AtomicReference<>(fine());
+    savedLinkAnswers(n -> answer.get());
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h); // first run
+    answer.set(Reply.error(500, "x", "y"));
+    tick(h);
+    h.advance(java.time.Duration.ofMinutes(15));
+    h.secrets.remove("conn");
+    tick(h);
+    assertThat(h.alarm).isEqualTo(SIGNED_OUT);
+    assertThat(h.logLines)
+        .anyMatch(l -> l.startsWith("info: Test node reached Microsoft Graph again"));
+  }
+
   @Test
   void aPollByHandThatWorksStartsThePollingAgain() throws Exception {
     var refused = new java.util.concurrent.atomic.AtomicBoolean(true);
