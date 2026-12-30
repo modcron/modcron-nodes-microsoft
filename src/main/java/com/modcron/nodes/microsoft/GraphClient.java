@@ -76,13 +76,22 @@ final class GraphClient {
 
   /**
    * A success answer that is not JSON at all: usually not Graph's, but a captive portal's or a
-   * proxy's page in its place. Pollers take it as "Graph cannot be reached".
+   * proxy's page in its place. Pollers take it as "not now".
    */
   static final class NotJson extends NodeError {
     private static final long serialVersionUID = 1L;
 
     NotJson(Throwable cause) {
       super("Graph's answer is not JSON", cause);
+    }
+  }
+
+  /** No answer, or one cut off on its way: the call may or may not have arrived. */
+  static final class Unreachable extends NodeError {
+    private static final long serialVersionUID = 1L;
+
+    Unreachable(String message, Throwable cause) {
+      super(message, cause);
     }
   }
 
@@ -122,6 +131,17 @@ final class GraphClient {
           + " trusted by this server).";
 
   private volatile ServiceStatus status = ServiceStatus.NONE;
+
+  private volatile boolean leaveLongWaits;
+
+  /**
+   * For a trigger, which keeps its own time: a Retry-After longer than one wait here ends the call
+   * at once instead of being retried sooner than asked. Returns this client.
+   */
+  GraphClient leavingLongWaits() {
+    leaveLongWaits = true;
+    return this;
+  }
 
   /** Says the service's state to {@code to} from now on; returns this client. */
   GraphClient reportingTo(ServiceStatus to) {
@@ -419,12 +439,12 @@ final class GraphClient {
         throw e;
       } catch (java.net.http.HttpConnectTimeoutException e) {
         status.error(GRAPH_UNREACHABLE);
-        throw new NodeError("Graph could not be reached: " + Why.of(e), e);
+        throw new Unreachable("Graph could not be reached: " + Why.of(e), e);
       } catch (BodyTime.Stalled e) {
-        throw new NodeError(
+        throw new Unreachable(
             "Graph stopped sending the answer: " + e.getMessage() + mayHaveBeenCarriedOut(method), e);
       } catch (java.net.http.HttpTimeoutException e) {
-        throw new NodeError(
+        throw new Unreachable(
             "Graph did not answer within "
                 + timeout.toSeconds()
                 + " seconds"
@@ -435,13 +455,13 @@ final class GraphClient {
       } catch (java.net.ConnectException e) {
         // Refused, or the name did not resolve: nothing was sent.
         status.error(GRAPH_UNREACHABLE);
-        throw new NodeError("Graph could not be reached: " + Why.of(e), e);
+        throw new Unreachable("Graph could not be reached: " + Why.of(e), e);
       } catch (javax.net.ssl.SSLException e) {
         status.error(GRAPH_CERTIFICATE);
-        throw new NodeError(
+        throw new Unreachable(
             "The call to Graph failed: " + Why.of(e) + mayHaveBeenCarriedOut(method), e);
       } catch (IOException e) {
-        throw new NodeError(
+        throw new Unreachable(
             "The call to Graph failed: " + Why.of(e) + mayHaveBeenCarriedOut(method), e);
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
@@ -470,7 +490,9 @@ final class GraphClient {
         tokens.invalidate();
         continue;
       }
-      if (retryable(method, status) && attempt < maxTries) {
+      if (retryable(method, status)
+          && attempt < maxTries
+          && !(leaveLongWaits && asksForMore(h.get("retry-after")))) {
         repeatedAfterGateway |= status != 429;
         long wait = waitMillis(h.get("retry-after"), attempt);
         logWait(status, wait, attempt);
@@ -544,7 +566,11 @@ final class GraphClient {
     GraphException e = error(status, body, h);
     if (status >= 500 && !idempotent(method)) {
       return new GraphException(
-          status, e.code(), Why.of(e) + mayHaveBeenCarriedOut(method), e.requestId());
+          status,
+          e.code(),
+          Why.of(e) + mayHaveBeenCarriedOut(method),
+          e.requestId(),
+          e.retryAfter());
     }
     return e;
   }
@@ -725,6 +751,19 @@ final class GraphClient {
   /**
    * How long to wait: what Retry-After says (seconds), else 1, 2, 4 ... seconds; at most a minute.
    */
+  private static boolean asksForMore(String retryAfter) {
+    Duration asked = retryAfter(retryAfter);
+    return asked != null && asked.toSeconds() > MAX_WAIT_SECONDS;
+  }
+
+  /** The wait a Retry-After header asks for in seconds, or null. */
+  static Duration retryAfter(String header) {
+    if (header == null || !header.strip().matches("\\d{1,9}")) {
+      return null;
+    }
+    return Duration.ofSeconds(Long.parseLong(header.strip()));
+  }
+
   static long waitMillis(String retryAfter, int attempt) {
     long seconds = 1L << Math.min(attempt - 1, 6);
     if (retryAfter != null && retryAfter.strip().matches("\\d+")) {
@@ -751,7 +790,8 @@ final class GraphClient {
       String text = new String(body, StandardCharsets.UTF_8).strip().replaceAll("\\s+", " ");
       message = text.isEmpty() ? "no message" : text.substring(0, Math.min(300, text.length()));
     }
-    return new GraphException(status, code, message, requestId);
+    return new GraphException(
+        status, code, message, requestId, retryAfter(headers.get("retry-after")));
   }
 
   /** A full address from a path such as {@code /me/messages} (or an address given whole). */

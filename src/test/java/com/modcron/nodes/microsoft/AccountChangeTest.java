@@ -226,7 +226,7 @@ class AccountChangeTest {
     graph.on("GET", "/me", Reply.error(503, "serviceUnavailable", "Try later"));
     tick(h);
     assertThat(graph.requests("GET", DELTA)).hasSize(before); // no call with the place
-    assertThat(h.alarm).contains("has not reached Microsoft Graph since");
+    assertThat(h.alarm).contains("has had no usable answer from Microsoft Graph since");
     assertThat(saved(h).path("link").asString()).endsWith("account-a-0"); // kept, not used
     assertThat(h.failures).isEmpty();
   }
@@ -240,7 +240,7 @@ class AccountChangeTest {
     graph.on("GET", "/me", Reply.error(401, "InvalidAuthenticationToken", "Expired"));
     tick(h);
     assertThat(graph.requests("GET", DELTA)).hasSize(before);
-    assertThat(h.alarm).startsWith("The service 'conn' may need signing in again");
+    assertThat(h.alarm).startsWith("Graph refused the sign-in of the service 'conn'");
   }
 
   @Test

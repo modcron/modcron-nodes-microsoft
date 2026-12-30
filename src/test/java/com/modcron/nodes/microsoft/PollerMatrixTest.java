@@ -109,13 +109,13 @@ class PollerMatrixTest {
     HANDLED,
     /** Cannot reach Graph: enabled, no crash, the alarm raised; on recovery it ends, item sent. */
     OUTAGE,
-    /** Stuck: fails (one crash) after 5 polls; when it clears, it recovers. */
-    STUCK,
+    /** For an operator: the alarm, no crash, still trying; when it is put right, item sent. */
+    OPERATOR,
     /** One item can never be read: skipped visibly (the alarm names it), the next one sent. */
     SKIPPED,
     /**
-     * May need signing in again (401, 403, not signed in): the alarm at once, failed after 5 polls
-     * in a row (one crash in seven polls); when it clears, the alarm ends and the item is sent.
+     * The sign-in is refused (401, not signed in): the alarm at once, the polling stopped after 5
+     * polls without a crash, and it stays stopped when the sign-in comes back.
      */
     SIGN_IN,
     /** Disabled: nothing happens; after enabling, the item is sent. */
@@ -350,20 +350,20 @@ class PollerMatrixTest {
                         + MAIL.path()
                         + "?next=2\"}");
     List<Case> cases = new ArrayList<>();
-    for (int code : new int[] {400, 404, 409}) {
-      cases.add(Case.delta(MAIL, "delta link -> " + code, Expect.STUCK, status(code)));
+    for (int code : new int[] {400, 404}) {
+      cases.add(Case.delta(MAIL, "delta link -> " + code, Expect.OPERATOR, status(code)));
     }
     cases.add(Case.delta(MAIL, "delta link -> 401", Expect.SIGN_IN, status(401)));
-    cases.add(Case.delta(MAIL, "delta link -> 403", Expect.SIGN_IN, status(403)));
+    cases.add(Case.delta(MAIL, "delta link -> 403", Expect.OPERATOR, status(403)));
     cases.add(Case.delta(MAIL, "delta link -> 410", Expect.HANDLED, status(410)));
-    for (int code : new int[] {429, 500, 501, 502, 503, 504}) {
+    for (int code : new int[] {409, 429, 500, 501, 502, 503, 504}) {
       cases.add(Case.delta(MAIL, "delta link -> " + code, Expect.OUTAGE, status(code)));
     }
     cases.add(Case.delta(MAIL, "delta link -> 429 Retry-After 1", Expect.OUTAGE, retry429));
     cases.add(Case.delta(MAIL, "delta link -> connection dropped", Expect.OUTAGE, drop));
     cases.add(Case.delta(MAIL, "delta link -> 200 one item over 10 MB", Expect.SKIPPED, tooBig));
     cases.add(Case.delta(MAIL, "delta link -> 200 not JSON", Expect.OUTAGE, notJson));
-    cases.add(Case.delta(MAIL, "delta link -> 200 no links", Expect.STUCK, noLinks));
+    cases.add(Case.delta(MAIL, "delta link -> 200 no links", Expect.OUTAGE, noLinks));
     cases.add(
         new Case(
             MAIL,
@@ -395,11 +395,11 @@ class PollerMatrixTest {
             true,
             List.of("new1")));
     for (Trig t : List.of(CAL, CONTACTS, TODO, FILES)) {
-      cases.add(Case.delta(t, "delta link -> 404", Expect.STUCK, status(404)));
+      cases.add(Case.delta(t, "delta link -> 404", Expect.OPERATOR, status(404)));
       cases.add(Case.delta(t, "delta link -> 410", Expect.HANDLED, status(410)));
       cases.add(Case.delta(t, "delta link -> 500", Expect.OUTAGE, status(500)));
       cases.add(Case.delta(t, "delta link -> 503", Expect.OUTAGE, status(503)));
-      cases.add(Case.delta(t, "delta link -> 403", Expect.SIGN_IN, status(403)));
+      cases.add(Case.delta(t, "delta link -> 403", Expect.OPERATOR, status(403)));
     }
     return cases;
   }
@@ -430,7 +430,7 @@ class PollerMatrixTest {
           new Case(
               t,
               "start path 403",
-              Expect.SIGN_IN,
+              Expect.OPERATOR,
               null,
               status(403),
               false,
@@ -497,14 +497,14 @@ class PollerMatrixTest {
         assertThat(o.alarmAfter()).as(what).isFalse();
         assertThat(o.emitted()).as(what).containsExactlyElementsOf(o.c().sentAfter());
       }
-      case STUCK -> {
-        assertThat(d.crashes()).as(what).isEqualTo(1);
-        assertThat(o.alarmDuring()).as(what).isTrue(); // a stuck poll raises the alarm too
-        assertThat(a.crashes()).as(what).isEqualTo(1);
-        assertThat(o.emitted()).as(what).containsAll(o.c().sentAfter());
-        assertThat(o.lines()).as(what).anyMatch(l -> l.contains("5 polls in a row"));
-        // It polls again and fails no more. The engine shows SOFT_FAILED until the trigger next
-        // emits (page 2: its item was sent before the crash): an engine matter.
+      case OPERATOR -> {
+        assertThat(d.status()).as(what).isEqualTo(NodeStatus.ENABLED);
+        assertThat(d.crashes()).as(what).isZero();
+        assertThat(o.alarmDuring()).as(what).isTrue();
+        assertThat(o.emittedDuring()).as(what).isZero();
+        assertThat(a.status()).as(what).isEqualTo(NodeStatus.ENABLED);
+        assertThat(o.alarmAfter()).as(what).isFalse();
+        assertThat(o.emitted()).as(what).containsExactlyElementsOf(o.c().sentAfter());
       }
       case SKIPPED -> {
         // Only one item over 10 MB, which can never be read: skipped, named on the alarm, and the
@@ -517,35 +517,17 @@ class PollerMatrixTest {
         assertThat(a.status()).as(what).isEqualTo(NodeStatus.ENABLED);
       }
       case SIGN_IN -> {
-        assertThat(d.status()).as(what).isNotEqualTo(NodeStatus.HARD_FAILED);
-        // A lasting 401/403: the alarm at once, failed after 5 polls in a row (one crash in 7).
-        assertThat(d.crashes()).as(what).isEqualTo(1);
-        assertThat(o.lines()).as(what).anyMatch(l -> l.contains("5 polls in a row"));
+        assertThat(d.status()).as(what).isEqualTo(NodeStatus.ENABLED);
+        assertThat(d.crashes()).as(what).isZero();
         assertThat(o.alarmDuring()).as(what).isTrue();
         assertThat(o.emittedDuring()).as(what).isZero();
-        assertThat(o.lines()).as(what).anyMatch(
-                l ->
-                    what.contains("token fails (signed out)")
-                        // nobody has signed the service in: the next step, in these words only
-                        ? l.contains("Microsoft 365 is not signed in yet: open the service")
-                        : l.contains("may need signing in again"));
-        if (what.contains("token fails (signed out)")) {
-          // The words of the alarm and of the stop, whole: no "may need signing in again" in front
-          // of the next step, and one full stop before "Polling has stopped".
-          assertThat(o.lines()).as(what).noneMatch(l -> l.contains("may need signing in again"));
-          assertThat(o.lines())
-              .as(what)
-              .anyMatch(
-                  l ->
-                      l.matches(
-                          "(?s).*Failed 5 polls in a row: Microsoft 365 is not signed in yet: open"
-                              + " the service '[^']+' in Settings › Services and press Sign in\\."
-                              + " Polling has stopped; sign in or fix the rights, then reset or"
-                              + " deploy the node(?!\\.).*"));
-        }
+        assertThat(o.lines())
+            .as(what)
+            .anyMatch(l -> l.contains("Polling has stopped after 5 refused sign-ins"));
+        // The sign-in is back, but nothing polls until a reset.
         assertThat(a.status()).as(what).isEqualTo(NodeStatus.ENABLED);
-        assertThat(o.alarmAfter()).as(what).isFalse();
-        assertThat(o.emitted()).as(what).containsAll(o.c().sentAfter());
+        assertThat(o.alarmAfter()).as(what).isTrue();
+        assertThat(o.emitted()).as(what).isEmpty();
       }
       case DISABLED -> {
         assertThat(d.status()).as(what).isEqualTo(NodeStatus.DISABLED);

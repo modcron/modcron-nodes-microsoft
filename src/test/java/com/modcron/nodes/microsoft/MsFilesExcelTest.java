@@ -574,7 +574,7 @@ class MsFilesExcelTest {
   }
 
   @Test
-  void filesInWithAFolderThatDoesNotExistFailsInsteadOfDroppingEverything() throws Exception {
+  void filesInWithAFolderThatDoesNotExistRaisesTheAlarmInsteadOfDroppingEverything() throws Exception {
     aDrive();
     graph.on(
         "GET",
@@ -591,15 +591,14 @@ class MsFilesExcelTest {
     h.secrets.put("conn", "tok");
     h.recordFailures = true;
     new MsFilesIn().start(h);
-    // The same 404 at the same place: the trigger fails on the 5th poll (poller rule).
-    for (int i = 1; i < DeltaPoller.MAX_FAILURES_IN_A_ROW; i++) {
+    // A folder that is not there is for the operator: the alarm, and the trigger goes on trying.
+    for (int i = 0; i < 8; i++) {
       h.tick.accept(new ScheduledRun(Instant.now(), Instant.now()));
-      assertThat(h.failures).isEmpty();
+      h.advance(java.time.Duration.ofMinutes(5));
     }
-    h.tick.accept(new ScheduledRun(Instant.now(), Instant.now()));
     assertThat(h.emitted).isEmpty();
-    assertThat(h.failures).hasSize(1);
-    assertThat(h.failures.getFirst().getMessage()).contains("404", "5 polls in a row");
+    assertThat(h.failures).isEmpty();
+    assertThat(h.alarm).startsWith("Check that what").contains("404");
     // The page was not consumed: nothing was saved past it.
     assertThat(h.contexts.getOrDefault(com.modcron.node.Context.Level.NODE, java.util.Map.of()))
         .doesNotContainKey("delta");

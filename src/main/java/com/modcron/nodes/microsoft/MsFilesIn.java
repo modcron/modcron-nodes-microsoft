@@ -226,7 +226,7 @@ public class MsFilesIn implements TriggerNode<MsFilesIn.Config>, Triggerable<MsF
         folderId = null; // once a day: the folder may have been made again with a new id
       }
       if (folderId == null) {
-        // A 404 here (no such folder) fails the trigger, like any 404 of the poll.
+        // A 404 here (no such folder) is handled like any 404 of the poll (DeltaPoller.Trouble).
         JsonNode f =
             client
                 .get()

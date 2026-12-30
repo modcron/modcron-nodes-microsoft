@@ -13,6 +13,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class MsMailInTest {
   FakeGraph graph;
@@ -30,6 +33,7 @@ class MsMailInTest {
 
   @AfterEach
   void stop() {
+    DeltaPoller.jitter = DeltaPoller.SPREAD;
     graph.close();
     GraphClients.base = GraphClient.DEFAULT_BASE;
     GraphClients.sleeper = null;
@@ -232,12 +236,12 @@ class MsMailInTest {
   }
 
   @Test
-  void errorsThatWillNotGoAwayFailTheTriggerOthersAreLoggedAndRetried() throws Exception {
+  void aRefusedRequestAndAMissingSignInRaiseWithoutFailingTheTrigger() throws Exception {
     graph.on("GET", "/me/mailFolders/inbox/messages/delta", Reply.error(400, "boom", "oops"));
     var h = started(new MsMailIn(), config("from-now", false));
     tick(h);
     assertThat(h.failures).isEmpty();
-    assertThat(h.logLines).anyMatch(l -> l.contains("400") && l.contains("Trying again"));
+    assertThat(h.logLines).anyMatch(l -> l.contains("400") && l.contains("Someone must change something"));
 
     var notSignedIn = new TestHost<>(config("from-now", false)); // no token secret
     notSignedIn.recordFailures = true;
@@ -253,21 +257,15 @@ class MsMailInTest {
         Reply.error(403, "ErrorAccessDenied", "Access is denied."));
     GraphClients.base = forbidden.base();
     var f = started(new MsMailIn(), config("from-now", false));
-    String refused =
-        "Graph refused access (Graph answered 403 ErrorAccessDenied: Access is denied.): the"
-            + " service 'conn' may need signing in again, or the signed-in account has no"
-            + " rights to this mailbox, calendar, folder or list";
-    // A 403 raises the alarm at once and fails the trigger only on the 5th poll in a row.
-    for (int i = 1; i < DeltaPoller.MAX_FAILURES_IN_A_ROW; i++) {
+    // A 403 is no refused sign-in: the alarm at once, and the trigger never stops.
+    for (int i = 1; i <= 8; i++) {
       tick(f);
-      assertThat(f.failures).as("poll " + i).isEmpty();
-      assertThat(f.alarm).isEqualTo(refused);
+      assertThat(f.alarm).as("poll " + i).startsWith("Check that what 'Test node' watches");
+      f.advance(java.time.Duration.ofMinutes(5));
     }
-    tick(f);
-    assertThat(f.failures).hasSize(1);
-    assertThat(f.failures.getFirst().getMessage())
-        .startsWith("Failed 5 polls in a row: " + refused);
-    assertThat(f.registrationClosed).isTrue();
+    assertThat(f.alarm).contains("403 ErrorAccessDenied");
+    assertThat(f.failures).isEmpty();
+    assertThat(f.registrationClosed).isFalse();
     forbidden.close();
   }
 
@@ -1040,7 +1038,7 @@ class MsMailInTest {
     h.recordFailures = true;
     new MsMailIn().start(h);
     tick(h); // first run, quiet: place $deltatoken=1
-    for (int i = 0; i < DeltaPoller.MAX_FAILURES_IN_A_ROW + 1; i++) {
+    for (int i = 0; i < DeltaPoller.GIVE_UP_AFTER + 1; i++) {
       tick(h); // a, b sent; c refused, then refused again on every poll
     }
     assertThat(ids(h)).containsExactly("a", "b");
@@ -1074,7 +1072,7 @@ class MsMailInTest {
                             + "\"}"));
   }
 
-  // ---------------------------------------------------------------- stuck polls (poller rule)
+  // ------------------------------------------------------- what only an operator can put right
 
   /** After the quiet first run, the saved link answers what {@code answer} says per call. */
   void savedLinkAnswers(java.util.function.IntFunction<Reply> answer) {
@@ -1089,78 +1087,206 @@ class MsMailInTest {
                     "{\"value\":[],\"@odata.deltaLink\":\"" + delta("$deltatoken=1") + "\"}"));
   }
 
-  @Test
-  void theSameErrorAtTheSamePlaceFiveTimesInARowFailsTheTriggerOnTheFifth() {
-    savedLinkAnswers(n -> Reply.error(400, "generalException", "broken"));
-    var h = started(new MsMailIn(), config("from-now", false));
-    tick(h); // first run
-    for (int i = 1; i <= 4; i++) {
-      tick(h);
-      assertThat(h.failures).as("after failure " + i).isEmpty();
-    }
-    tick(h);
-    assertThat(h.failures).hasSize(1);
-    assertThat(h.failures.getFirst().getMessage())
-        .contains(
-            "Graph answered 400 generalException: broken", "5 polls in a row", "$deltatoken=1");
-    assertThat(h.logLines).filteredOn(l -> l.startsWith("warn: ")).hasSize(4);
-    // It has stopped polling.
-    int calls = graph.seen.size();
-    tick(h);
-    assertThat(graph.seen).hasSize(calls);
+  Reply fine() {
+    return Reply.ok("{\"value\":[],\"@odata.deltaLink\":\"" + delta("$deltatoken=1") + "\"}");
   }
 
-  /**
-   * A gateway's HTML error page carries a per-request reference, so its text never
-   * repeats; the same status and Graph code (none here) still count as the same error.
-   */
-  @Test
-  void theSameStatusAndCodeWithADifferentTextCountsAsTheSameError() {
-    savedLinkAnswers(n ->
-        new Reply(
-            404,
-            ("<html><body>Not found. Reference #18.a3c5" + n + "</body></html>").getBytes(),
-            java.util.Map.of("Content-Type", "text/html")));
+  @ParameterizedTest(name = "{0}")
+  @ValueSource(ints = {400, 403, 404, 405, 410})
+  void aRefusedRequestKeepsTryingWithTheAlarmAndHealsByItself(int status) {
+    var broken = new java.util.concurrent.atomic.AtomicBoolean(true);
+    savedLinkAnswers(
+        n -> broken.get() ? Reply.error(status, "someCode", "no") : fine());
     var h = started(new MsMailIn(), config("from-now", false));
     tick(h);
-    for (int i = 1; i <= 4; i++) {
+    for (int i = 0; i < 12; i++) {
       tick(h);
+      h.advance(java.time.Duration.ofMinutes(5));
+    }
+    if (status != 410) { // a 410 starts the saved place again, and fails on the second one
+      assertThat(h.alarm).startsWith("Check that what 'Test node' watches").contains("" + status);
     }
     assertThat(h.failures).isEmpty();
-    tick(h);
-    assertThat(h.failures).hasSize(1);
-    assertThat(h.failures.getFirst().getMessage()).contains("Reference #18.a3c55", "5 polls");
-    assertThat(DeltaPoller.sameness(new GraphException(404, "ErrorItemNotFound", "a", "r1"), "x"))
-        .isEqualTo(
-            DeltaPoller.sameness(new GraphException(404, "ErrorItemNotFound", "b", "r2"), "y"));
-    assertThat(DeltaPoller.sameness(new GraphException(404, "A", "m", ""), "x"))
-        .isNotEqualTo(DeltaPoller.sameness(new GraphException(404, "B", "m", ""), "x"));
-  }
-
-  @Test
-  void aStuckPollRaisesTheAlarmAtEveryFailureAndAGoodPollClearsIt() {
-    savedLinkAnswers(n ->
-        n <= 2
-            ? Reply.error(404, "ErrorItemNotFound", "gone")
-            : Reply.ok("{\"value\":[],\"@odata.deltaLink\":\"" + delta("$deltatoken=1") + "\"}"));
-    var h = started(new MsMailIn(), config("from-now", false));
-    tick(h);
-    tick(h);
-    assertThat(h.alarm).contains("failed 1 poll in a row", "404");
-    tick(h);
-    assertThat(h.alarm).contains("failed 2 polls in a row");
+    assertThat(h.registrationClosed).isFalse();
+    broken.set(false);
+    h.advance(java.time.Duration.ofMinutes(5));
     tick(h);
     assertThat(h.alarm).isNull();
-    assertThat(h.failures).isEmpty();
+  }
+
+  @ParameterizedTest(name = "{0} is {1}")
+  @CsvSource({
+    "401, SIGN_IN",
+    "302, NOT_NOW",
+    "408, NOT_NOW",
+    "409, NOT_NOW",
+    "423, NOT_NOW",
+    "425, NOT_NOW",
+    "429, NOT_NOW",
+    "500, NOT_NOW",
+    "503, NOT_NOW",
+    "599, NOT_NOW",
+    "400, OPERATOR",
+    "403, OPERATOR",
+    "404, OPERATOR",
+    "410, OPERATOR"
+  })
+  void eachGraphStatusHasItsKind(int status, DeltaPoller.Trouble kind) {
+    var answer = new GraphException(status, "x", "y", "");
+    assertThat(DeltaPoller.trouble(answer)).isEqualTo(kind);
+    // the look-up of the account wraps Graph's answer
+    assertThat(DeltaPoller.trouble(new com.modcron.node.NodeError("wrapped", answer)))
+        .isEqualTo(kind);
   }
 
   @Test
-  void aSuccessAnswerThatIsNotJsonIsAnOutageNotStuck() {
-    savedLinkAnswers(n ->
-        new Reply(
-            200,
-            "<html>Please log in to the hotel wifi</html>".getBytes(),
-            java.util.Map.of("Content-Type", "text/html")));
+  void whatIsNotKnownIsNotNowAndAnAnswerTooLargeIsForTheOperator() {
+    assertThat(DeltaPoller.trouble(new com.modcron.node.NodeError("anything")))
+        .isEqualTo(DeltaPoller.Trouble.NOT_NOW);
+    assertThat(DeltaPoller.trouble(new GraphClient.Unreachable("cut off", null)))
+        .isEqualTo(DeltaPoller.Trouble.UNREACHABLE);
+    assertThat(DeltaPoller.trouble(new AnswerTooLarge("too large", null)))
+        .isEqualTo(DeltaPoller.Trouble.OPERATOR);
+  }
+
+  // ------------------------------------------------------------------ the refused sign-in
+
+  static final Reply REFUSED_TOKEN =
+      Reply.error(401, "InvalidAuthenticationToken", "Access token has expired.");
+
+  @Test
+  void fiveRefusedSignInsStopThePollingWithoutFailingAndTheAlarmStays() {
+    var refused = new java.util.concurrent.atomic.AtomicBoolean(true);
+    savedLinkAnswers(n -> refused.get() ? REFUSED_TOKEN : fine());
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h); // first run
+    int before = graph.seen.size();
+    tick(h);
+    assertThat(graph.seen.size() - before).isEqualTo(2); // once more with a current token
+    assertThat(h.alarm)
+        .startsWith("Graph refused the sign-in of the service 'conn': Graph answered 401");
+    for (int i = 2; i <= 5; i++) {
+      tick(h);
+    }
+    assertThat(h.alarm)
+        .startsWith(
+            "Polling has stopped after 5 refused sign-ins: sign in on the service 'conn', then"
+                + " reset the node.");
+    // what to do is inside what the server shows of an alarm
+    assertThat(h.alarm.indexOf("reset the node") + "reset the node".length()).isLessThan(200);
+    assertThat(h.failures).isEmpty();
+    int calls = graph.seen.size();
+    h.alarm = null; // a disable ends the alarm in the engine
+    h.advance(java.time.Duration.ofHours(1));
+    tick(h);
+    assertThat(graph.seen).hasSize(calls);
+    assertThat(h.alarm).startsWith("Polling has stopped after 5");
+  }
+
+  @Test
+  void aPollByHandThatWorksStartsThePollingAgain() throws Exception {
+    var refused = new java.util.concurrent.atomic.AtomicBoolean(true);
+    savedLinkAnswers(n -> refused.get() ? REFUSED_TOKEN : fine());
+    var node = new MsMailIn();
+    var h = started(node, config("from-now", false));
+    for (int i = 0; i < 6; i++) {
+      tick(h);
+    }
+    org.junit.jupiter.api.Assertions.assertThrows(
+        com.modcron.node.NodeError.class, () -> node.trigger(h, null));
+    refused.set(false);
+    node.trigger(h, null);
+    assertThat(h.alarm).isNull();
+    int calls = graph.seen.size();
+    tick(h);
+    assertThat(graph.seen.size()).isGreaterThan(calls);
+  }
+
+  @ParameterizedTest(name = "{0} between: stops = {1}")
+  @CsvSource({"503, true", "404, false"})
+  void anOutageDoesNotResetTheCountOfRefusalsButAnOperatorsAnswerDoes(int between, boolean stops) {
+    savedLinkAnswers(
+        // each refused poll asks twice
+        n -> n == 5 ? Reply.error(between, "x", "y") : REFUSED_TOKEN);
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h); // first run
+    for (int i = 0; i < 6; i++) {
+      tick(h);
+      h.advance(java.time.Duration.ofMinutes(15));
+    }
+    assertThat(h.logLines.stream().anyMatch(l -> l.startsWith("error: Polling has stopped")))
+        .isEqualTo(stops);
+  }
+
+  // ------------------------------------------------------------------------- the waits
+
+  /** The seconds a long outage of this answer makes the trigger wait, at the longest jitter. */
+  String longestWait(Reply answer) {
+    DeltaPoller.jitter = () -> 1.2;
+    savedLinkAnswers(n -> answer);
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h);
+    for (int i = 0; i < 12; i++) {
+      tick(h);
+      h.advance(java.time.Duration.ofMinutes(15));
+    }
+    String line =
+        h.logLines.stream().filter(l -> l.contains("next ")).reduce((a, b) -> b).orElseThrow();
+    return line.replaceAll("(?s).*?next (?:in |try in )about (\\d+) s.*", "$1");
+  }
+
+  @ParameterizedTest(name = "{0}: {1} s")
+  @CsvSource({"503, 900", "404, 300"})
+  void theWaitHasItsOwnBoundForEachKind(int status, String seconds) {
+    assertThat(longestWait(Reply.error(status, "x", "y"))).isEqualTo(seconds);
+  }
+
+  @Test
+  void whileGraphCannotBeReachedTheWaitIsAtMostAMinute() throws Exception {
+    DeltaPoller.jitter = () -> 1.2;
+    savedLinkAnswers(n -> fine());
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h);
+    graph.down();
+    for (int i = 0; i < 12; i++) {
+      tick(h);
+      h.advance(java.time.Duration.ofMinutes(15));
+    }
+    assertThat(h.logLines.getLast()).contains("next in about 60 s");
+  }
+
+  @ParameterizedTest(name = "Retry-After {0}: still waiting after {1} s, polls after {2} s")
+  @CsvSource({"600, 500, 600", "7200, 800, 900"})
+  void aLongRetryAfterIsObeyedUpToFifteenMinutes(int asked, int early, int due) {
+    clock = java.time.Clock.fixed(Instant.parse("2026-12-03T01:00:00Z"), java.time.ZoneOffset.UTC);
+    var broken = new java.util.concurrent.atomic.AtomicBoolean(true);
+    savedLinkAnswers(
+        n ->
+            broken.get()
+                ? new Reply(429, "{}".getBytes(), java.util.Map.of("Retry-After", "" + asked))
+                : fine());
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h);
+    int before = graph.seen.size();
+    tick(h);
+    assertThat(graph.seen.size() - before).isEqualTo(1); // not tried again sooner inside the call
+    broken.set(false);
+    h.advance(java.time.Duration.ofSeconds(early));
+    tick(h);
+    assertThat(graph.seen.size() - before).isEqualTo(1);
+    h.advance(java.time.Duration.ofSeconds(due - early));
+    tick(h);
+    assertThat(graph.seen.size() - before).isGreaterThan(1);
+  }
+
+  @Test
+  void aSuccessAnswerThatIsNotJsonIsNotNow() {
+    savedLinkAnswers(
+        n ->
+            new Reply(
+                200,
+                "<html>Please log in to the hotel wifi</html>".getBytes(),
+                java.util.Map.of("Content-Type", "text/html")));
     var h = started(new MsMailIn(), config("from-now", false));
     tick(h);
     for (int i = 0; i < 8; i++) {
@@ -1168,26 +1294,7 @@ class MsMailInTest {
       h.advance(java.time.Duration.ofMinutes(15));
     }
     assertThat(h.failures).isEmpty();
-    assertThat(h.alarm).contains("has not reached Microsoft Graph", "not JSON");
-  }
-
-  @Test
-  void aSuccessOrAnotherErrorStartsTheCountAgain() {
-    // 4 of one error, a success, 4 more, another error, 4 more: never 5 in a row.
-    savedLinkAnswers(n ->
-        n == 5
-            ? Reply.ok("{\"value\":[],\"@odata.deltaLink\":\"" + delta("$deltatoken=1") + "\"}")
-            : n == 10
-                ? Reply.error(400, "otherException", "different")
-                : Reply.error(400, "generalException", "broken"));
-    var h = started(new MsMailIn(), config("from-now", false));
-    tick(h);
-    for (int i = 1; i <= 14; i++) {
-      tick(h);
-    }
-    assertThat(h.failures).isEmpty();
-    tick(h); // the 5th "broken" since the other error
-    assertThat(h.failures).hasSize(1);
+    assertThat(h.alarm).contains("no usable answer from Microsoft Graph", "not JSON");
   }
 
   // ------------------------------------------------- outages and sign-in (poller rule)
@@ -1239,10 +1346,8 @@ class MsMailInTest {
     for (int status : new int[] {500, 501, 502, 503, 504, 507, 599}) {
       assertThat(DeltaPoller.trouble(new GraphException(status, "x", "y", "")))
           .as("status " + status)
-          .isEqualTo(DeltaPoller.Trouble.UNREACHABLE);
+          .isEqualTo(DeltaPoller.Trouble.NOT_NOW);
     }
-    assertThat(DeltaPoller.trouble(new GraphException(429, "x", "y", "")))
-        .isEqualTo(DeltaPoller.Trouble.UNREACHABLE);
     savedLinkAnswers(n -> Reply.error(500, "generalException", "broken"));
     var h = started(new MsMailIn(), config("from-now", false));
     tick(h);
@@ -1251,7 +1356,7 @@ class MsMailInTest {
       h.advance(java.time.Duration.ofMinutes(15));
     }
     assertThat(h.failures).isEmpty();
-    assertThat(h.alarm).contains("has not reached Microsoft Graph");
+    assertThat(h.alarm).contains("no usable answer from Microsoft Graph");
   }
 
   /**
@@ -1268,7 +1373,8 @@ class MsMailInTest {
     h.alarm = null; // disable: the engine ends the alarm; enable: the same poller goes on
     h.advance(java.time.Duration.ofMinutes(15));
     tick(h);
-    assertThat(h.alarm).startsWith("Test node has not reached Microsoft Graph since");
+    assertThat(h.alarm)
+        .startsWith("Test node has had no usable answer from Microsoft Graph since");
     assertThat(count(h, "error: ")).isEqualTo(1); // one error line for the whole outage
   }
 
@@ -1282,55 +1388,6 @@ class MsMailInTest {
     tick(h);
     assertThat(h.alarmsCleared).hasValue(3);
     assertThat(h.alarms).isEmpty();
-  }
-
-  @Test
-  void duringAnOutageTheWaitGrowsToFifteenMinutesAndNoMore() throws Exception {
-    clock = java.time.Clock.fixed(Instant.parse("2026-12-03T01:00:00Z"), java.time.ZoneOffset.UTC);
-    savedLinkAnswers(n -> Reply.error(503, "serviceNotAvailable", "later"));
-    var h = started(new MsMailIn(), config("from-now", false));
-    tick(h);
-    for (int i = 0; i < 12; i++) { // 2 s, 4 s ... 4096 s: the waits reach the cap
-      tick(h);
-      h.advance(java.time.Duration.ofMinutes(15));
-    }
-    assertThat(count(h, "warn: Could not reach")).isEqualTo(12);
-    assertThat(h.logLines.getLast()).contains("next in about 900 s").contains("503");
-    tick(h); // a try now; the next one 15 minutes (less half an interval) later
-    h.advance(java.time.Duration.ofMinutes(14));
-    tick(h);
-    assertThat(count(h, "warn: Could not reach")).isEqualTo(13);
-    h.advance(java.time.Duration.ofSeconds(30));
-    tick(h);
-    assertThat(count(h, "warn: Could not reach")).isEqualTo(14);
-    assertThat(h.failures).isEmpty();
-  }
-
-  @Test
-  void a401AfterAFreshTokenRaisesTheAlarmAtOnceAndFailsTheTriggerAfterFive() {
-    savedLinkAnswers(
-        n -> Reply.error(401, "InvalidAuthenticationToken", "Access token has expired."));
-    var h = started(new MsMailIn(), config("from-now", false));
-    tick(h);
-    int before = graph.seen.size();
-    tick(h);
-    assertThat(graph.seen.size() - before).isEqualTo(2); // once with a current token
-    String why =
-        "The service 'conn' may need signing in again: Graph answered 401"
-            + " InvalidAuthenticationToken: Access token has expired.";
-    assertThat(h.alarm).isEqualTo(why);
-    assertThat(h.failures).isEmpty();
-    for (int i = 2; i < DeltaPoller.MAX_FAILURES_IN_A_ROW; i++) {
-      tick(h);
-    }
-    assertThat(h.failures).isEmpty();
-    tick(h);
-    assertThat(h.failures)
-        .singleElement()
-        .extracting(Throwable::getMessage)
-        .asString()
-        .startsWith("Failed 5 polls in a row: " + why);
-    assertThat(h.registrationClosed).isTrue();
   }
 
   @Test

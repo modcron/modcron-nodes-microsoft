@@ -7,8 +7,16 @@ final class GraphException extends Exception {
   private final String code;
   private final String requestId;
 
+  private final transient java.time.Duration retryAfter;
+
   GraphException(int status, String code, String message, String requestId) {
+    this(status, code, message, requestId, null);
+  }
+
+  GraphException(
+      int status, String code, String message, String requestId, java.time.Duration retryAfter) {
     super(message);
+    this.retryAfter = retryAfter;
     this.status = status;
     this.code = code;
     this.requestId = requestId;
@@ -25,6 +33,11 @@ final class GraphException extends Exception {
 
   String requestId() {
     return requestId;
+  }
+
+  /** How long Graph asked to be left alone, or null. */
+  java.time.Duration retryAfter() {
+    return retryAfter;
   }
 
   /** Text for the error record: the status, code and message Graph gave. */

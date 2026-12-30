@@ -115,7 +115,7 @@ class ContextFullTest {
       assertThat(sent(h)).isEmpty();
       fill(h);
 
-      // Five polls (the rule fails a stuck trigger after 5 in a row): page 1 is read, a and b
+      // Six polls, more than the count that stops a trigger on refused sign-ins: page 1 is read, a and b
       // are sent once, saving the place is refused each time.
       for (int i = 0; i < 6; i++) {
         tick(h);
@@ -124,7 +124,7 @@ class ContextFullTest {
         assertThat(h.alarm().text()).contains("the trigger's place could not be saved");
         assertThat(savedLink(h)).as("the place has not moved").isEqualTo(d1);
         assertThat(sent(h)).as("poll " + i).containsExactly("a", "b");
-        assertThat(h.report().crashes()).as("never counted as stuck").isZero();
+        assertThat(h.report().crashes()).as("a full context is no failure").isZero();
       }
 
       // Item a is changed in Graph while the place cannot be saved: that change is sent too.

@@ -27,9 +27,7 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>Rules: the first run emits the existing items or starts from now, as the setting says; a
  * {@code 410 Gone} (the saved place has expired) starts again as a first run; throttling is handled
  * by the {@link GraphClient}; a page larger than the client reads is asked for again with half as
- * many items, down to one; errors that will not go away by themselves (400, 403, 404, one item too
- * large to read) report the trigger as failed and stop polling, other errors are logged and tried
- * again at the next tick, until the same error has come 5 times in a row at the same place.
+ * many items, down to one. What a failed poll does is in {@link Trouble}.
  *
  * <p>The saved place belongs to one account: it is saved with the id of the account the service was
  * signed in as (Graph's {@code /me} id, which does not change when the address does). Before any
@@ -161,35 +159,43 @@ final class DeltaPoller {
   private final java.util.concurrent.CountDownLatch stopping =
       new java.util.concurrent.CountDownLatch(1);
 
-  /** How many polls in a row may fail at the same place with the same error. */
-  static final int MAX_FAILURES_IN_A_ROW = 5;
+  /** How many refused sign-ins stop the polling. */
+  static final int GIVE_UP_AFTER = 5;
+
+  /** The longest wait between two polls while Graph cannot be reached. */
+  static final Duration MAX_UNREACHABLE_WAIT = Duration.ofMinutes(1);
+
+  /** The longest wait while Graph answers "not now", also the longest it may ask for. */
+  static final Duration MAX_OUTAGE_WAIT = Duration.ofMinutes(15);
+
+  /** The longest wait while an operator must change something. */
+  static final Duration MAX_OPERATOR_WAIT = Duration.ofMinutes(5);
+
+  private static final double MOST_JITTER = 1.2;
 
   /** How a delta trigger handles failed polls, for the node descriptions. */
   static final String FAILURES_HELP =
       " A poller polls at once when the server starts or the flow is deployed. Enabled again, it"
           + " polls one interval after the enable and catches up from where it stopped. A trigger"
-          + " has no"
-          + " error output: a failed poll is written to the node log and tried again. While Graph"
-          + " cannot be reached (no connection, a timeout, throttling, any 5xx, an answer that is"
-          + " not JSON, as from a captive portal or a proxy) it keeps trying, waiting longer each"
-          + " time but at most 15 minutes; meanwhile the node's alarm is raised, and the node log"
-          + " says when the outage began and when it ended. If Graph answers 401 (the service needs"
-          + " signing in again) or 403 (it needs signing in again, or the account has no rights),"
-          + " each with a current token, or the service is not signed in, the node's alarm is"
-          + " raised at once, saying so, and the trigger is reported as failed after 5 such polls"
-          + " in a row; a poll that works clears the alarm. Other errors (no such folder, a bad"
-          + " request, an answer without the links) raise the alarm and are tried again at the next"
-          + " poll; the same error 5 polls in a row at the same place in the changes reports the"
-          + " trigger as failed, and it then stops polling until it is reset or deployed. One item"
-          + " over 10 MB, which can never be read, is skipped: a warn line, and the node's alarm"
-          + " names it until the next poll that works. If the node's context is full and the place"
-          + " cannot be saved, the alarm says so, the place stays where it was, the poll does not"
-          + " count towards the 5, and the next poll tries again; items already sent are not sent"
-          + " again while the node runs."
-          + " If the flow is backed up, the server makes the poll wait for room or refuses a"
-          + " message; a refusal is told: the alarm says so, the place stays where it was, the poll"
-          + " does not count towards the 5, and the next poll tries again. Either way nothing"
-          + " is lost.";
+          + " has no error output: a failed poll is written to the node log, raises the node's alarm"
+          + " and is tried again; the next poll that works clears the alarm. While Graph cannot be"
+          + " reached (no connection, a dropped connection, a timeout, an answer that stops coming,"
+          + " a token that cannot be renewed for the moment) it tries again after a few seconds and"
+          + " then at most every minute. While Graph answers \"not now\" (429, any 5xx, 408, 409,"
+          + " 423, 425, an answer that is not JSON, as from a captive portal or a proxy, an empty"
+          + " answer, any error not named here) it waits longer each time, at most 15 minutes, or"
+          + " as long as Graph asks in Retry-After, up to 15 minutes. When someone must change"
+          + " something (403: no rights; 404 or 410: the folder, list or calendar is not there; any"
+          + " other refused request; one item too large that cannot be skipped) it tries again at"
+          + " most every 5 minutes and goes on by itself once that is put right. A node interval"
+          + " longer than these waits wins. The trigger is never reported as failed. It stops"
+          + " polling only when the sign-in is refused (401, or the service is not signed in) 5"
+          + " times, because more tries could lock the account; the alarm stays. Outages in between"
+          + " do not reset that count, a poll that works does. Then sign in and reset the node (a"
+          + " changed deploy, a server restart or a poll by hand that works also starts it again)."
+          + " If the node's context is full and the place cannot be saved, or the flow is backed up"
+          + " and the server refuses a message, the alarm says so, the place stays where it was and"
+          + " the next poll tries again. Either way nothing is lost.";
 
   /** What a switch of account does, for the node descriptions. */
   static final String ACCOUNT_HELP =
@@ -199,39 +205,49 @@ final class DeltaPoller {
           + " alarm names the old and new account ids until the next poll that works. A place saved"
           + " before this check adopts the account it first sees.";
 
-  /** The longest wait between two polls while Graph cannot be reached. */
-  static final Duration MAX_OUTAGE_WAIT = Duration.ofMinutes(15);
-
-  /** What kind of failure a poll had. */
+  /** What kind of failure a poll had. Only {@link #SIGN_IN} ever stops the polling. */
   enum Trouble {
-    /** Graph could not be reached, or asked us to slow down: wait and try again, for ever. */
+    /** Graph was not reached, or its answer was cut off: tried again at most every minute. */
     UNREACHABLE,
+    /** Something answered, but not usably ("not now"): back-off up to 15 minutes. */
+    NOT_NOW,
+    /** Trying again cannot help until someone changes something: slow tries for ever. */
+    OPERATOR,
     /**
-     * The service may need signing in again (401, 403 with a current token, or not signed in): the
-     * alarm at once, the trigger failed after {@link #MAX_FAILURES_IN_A_ROW} in a row.
+     * The sign-in was refused. Trying again can lock an account, so the polling stops after {@link
+     * #GIVE_UP_AFTER} of these.
      */
-    SIGN_IN,
-    /** Anything else: fail the trigger when it repeats at the same place. */
-    STUCK
+    SIGN_IN
   }
 
   private static final java.time.format.DateTimeFormatter HOUR_MINUTE =
       java.time.format.DateTimeFormatter.ofPattern("HH:mm 'UTC'")
           .withZone(java.time.ZoneOffset.UTC);
 
-  // The failures in a row of scheduled polls (under the lock), kept in memory only.
-  private String failedAt;
-  private String failedWith;
-  private int failuresInARow;
+  /** Refused sign-ins since the last poll that got further (under the lock). */
+  private int signInsRefused;
 
-  /** Polls in a row that failed because the service may need signing in again. */
-  private int signInFailuresInARow;
+  /** Given up on the sign-in: ticks do not poll. A poll by hand that works ends it. */
+  private boolean gaveUp;
 
-  /** While Graph cannot be reached: since when, the tries since, and no poll before when. */
+  /** The alarm of the give-up, raised again on each tick: a disable ends the alarm. */
+  private String gaveUpAlarm;
+
+  /** While Graph gives no usable answer: since when, the tries of each kind, and no poll before. */
   private java.time.Instant outageSince;
 
-  private int outageTries;
+  private int unreachableTries;
+  private int notNowTries;
+  private int operatorTries;
   private java.time.Instant notBefore;
+
+  /** A number from 0.8 to 1.2 that spreads waits. */
+  static final java.util.function.DoubleSupplier SPREAD =
+      () -> java.util.concurrent.ThreadLocalRandom.current().nextDouble(0.8, MOST_JITTER);
+
+  /** {@link #SPREAD}, unless a test fixes it. */
+  static volatile java.util.function.DoubleSupplier jitter = SPREAD;
+
   private volatile Duration every = Duration.ofSeconds(60);
 
   /**
@@ -346,11 +362,7 @@ final class DeltaPoller {
   /**
    * One poll. Does nothing if the one before is still running, or while waiting out an outage.
    *
-   * <p>A failure is one of three kinds ({@link #trouble}): Graph cannot be reached (never stops;
-   * tries again with a back-off of up to {@link #MAX_OUTAGE_WAIT}, the outage's start and end in
-   * the node log), the service needs signing in again (fails the trigger at once), or stuck at the
-   * saved place (fails the trigger after {@link #MAX_FAILURES_IN_A_ROW} at the same place with the
-   * same error). One item too large even for a page of one fails it at once: it can never pass.
+   * <p>For what a failure does, see {@link Trouble}.
    */
   void poll() {
     if (stopped) {
@@ -363,6 +375,10 @@ final class DeltaPoller {
     java.time.Instant began = host.now();
     polling = Thread.currentThread();
     try {
+      if (gaveUp) {
+        raiseUnlessStale(gaveUpAlarm);
+        return;
+      }
       if (stopped || notBefore != null && began.isBefore(notBefore)) {
         return;
       }
@@ -400,7 +416,7 @@ final class DeltaPoller {
   /**
    * The server refused a message: the flow is backed up or the memory short ({@link Overloaded}).
    * Like a full context: the alarm names it, the place stays where it was, nothing is counted
-   * towards {@link #MAX_FAILURES_IN_A_ROW}, and the next poll tries again; the next poll that works
+   * towards {@link #GIVE_UP_AFTER}, and the next poll tries again; the next poll that works
    * clears the alarm. Items the page already sent are remembered ({@link #sentPage}), so none is
    * sent twice.
    */
@@ -418,8 +434,7 @@ final class DeltaPoller {
 
   /**
    * The place could not be saved: the node's context is full (ContextFull). Like unreachable storage:
-   * the alarm names it, the poll ends with the place where it was, nothing is counted towards
-   * {@link #MAX_FAILURES_IN_A_ROW}, and the next poll tries again; the next poll that works clears
+   * the alarm names it, the poll ends with the place where it was, and the next poll tries again; the next poll that works clears
    * the alarm. Items the page already sent are remembered in memory ({@link #sentPage}), so the
    * page read again sends none of them twice.
    */
@@ -445,40 +460,38 @@ final class DeltaPoller {
     }
   }
 
-  /** What kind of failure this is; see {@link Trouble}. */
+  /**
+   * What kind of failure this is; see {@link Trouble}. What is not known is "not now": a trigger
+   * that tries once too often does less harm than one that goes slow for a passing fault.
+   */
   static Trouble trouble(Exception e) {
     if (e instanceof com.modcron.node.NeedsSigningIn) {
       return Trouble.SIGN_IN; // typed by the engine: never signed in, signed out, refresh refused
     }
-    if (e instanceof GraphException g) {
-      if (g.status() == 429 || g.status() >= 500) {
-        // Throttled, or any server error (500 included): a Graph incident, not this trigger's.
-        return Trouble.UNREACHABLE;
+    GraphException g =
+        e instanceof GraphException direct
+            ? direct
+            : e.getCause() instanceof GraphException cause ? cause : null;
+    if (g != null) {
+      int status = g.status();
+      if (status == 401) {
+        return Trouble.SIGN_IN; // GraphClient has asked for a current token and tried once more
       }
-      return switch (g.status()) {
-        // GraphClient has asked for a current token and tried once more before giving these.
-        case 401, 403 -> Trouble.SIGN_IN;
-        default -> Trouble.STUCK;
-      };
-    }
-    if (e instanceof GraphClient.NotJson) {
-      return Trouble.UNREACHABLE; // a captive portal or a proxy answered in Graph's place
+      boolean notNow = status == 408 || status == 409 || status == 423 || status == 425;
+      // a 403 is no wrong password: no account is locked for it, and a proxy's ends by itself
+      return status >= 400 && status < 500 && status != 429 && !notNow
+          ? Trouble.OPERATOR
+          : Trouble.NOT_NOW;
     }
     if (e instanceof AnswerTooLarge) {
-      return Trouble.STUCK;
+      return Trouble.OPERATOR;
     }
-    String m = e.getMessage() == null ? "" : e.getMessage();
-    if (m.startsWith("Graph could not be reached")
-        || m.startsWith("Graph did not answer within")
-        || m.startsWith("The call to Graph failed")) {
+    // A token the server could not give for a reason that may pass (its refresh did not reach the
+    // provider) is told by type; a refused refresh is NeedsSigningIn.
+    if (e instanceof GraphClient.Unreachable || e instanceof TokenUnavailable) {
       return Trouble.UNREACHABLE;
     }
-    // A token the server could not give for a reason that may pass (its refresh could not reach
-    // the provider) is told by type, never by the engine's words.
-    if (e instanceof TokenUnavailable) {
-      return Trouble.UNREACHABLE;
-    }
-    return Trouble.STUCK;
+    return Trouble.NOT_NOW;
   }
 
   /**
@@ -499,16 +512,16 @@ final class DeltaPoller {
       notBefore = null; // the outage's back-off is over too
     }
     outageSince = null;
-    outageTries = 0;
+    unreachableTries = 0;
+    notNowTries = 0;
   }
 
   private void succeeded() {
     reached();
     notBefore = null;
-    failedAt = null;
-    failedWith = null;
-    failuresInARow = 0;
-    signInFailuresInARow = 0;
+    operatorTries = 0;
+    signInsRefused = 0;
+    gaveUp = false;
   }
 
   /**
@@ -525,78 +538,76 @@ final class DeltaPoller {
 
   private void failed(String error, Exception cause, java.time.Instant began) {
     Trouble trouble = trouble(cause);
-    if (trouble != Trouble.UNREACHABLE) {
-      reached(); // it answered, if with an error: the outage is over
+    if (trouble == Trouble.OPERATOR) {
+      signInsRefused = 0; // the sign-in was taken
     }
-    if (trouble != Trouble.SIGN_IN) {
-      signInFailuresInARow = 0;
+    if (trouble == Trouble.OPERATOR || trouble == Trouble.SIGN_IN) {
+      reached(); // it answered, if with an error: the outage is over
     }
     switch (trouble) {
       case SIGN_IN -> signIn(error, cause);
-      case UNREACHABLE -> unreachable(error, cause, began);
-      case STUCK -> stuck(error, cause);
+      case UNREACHABLE ->
+          outage(error, cause, began, trouble, backoff(++unreachableTries, MAX_UNREACHABLE_WAIT));
+      case NOT_NOW ->
+          outage(error, cause, began, trouble, backoff(++notNowTries, MAX_OUTAGE_WAIT));
+      case OPERATOR -> operator(error, began);
     }
   }
 
   /**
-   * The service may need signing in again (a 401 or 403 with a current token, or the engine says it
-   * is not signed in). The node's alarm is raised at once, saying so, with a warn line; a consent
-   * still coming through or a sign-in made meanwhile heals it, and the next poll that works clears
-   * the alarm. Only after {@link #MAX_FAILURES_IN_A_ROW} such polls in a row is the trigger
-   * reported as failed. The count is kept in memory.
+   * The sign-in was refused. The alarm at once; after {@link #GIVE_UP_AFTER} the ticks stop
+   * polling. Not {@code host.fail}: the engine starts a failed trigger again by itself, which would
+   * sign in again each time and end the alarm.
    */
   private void signIn(String error, Exception cause) {
-    signInFailuresInARow++;
-    // A 403 has two causes Graph does not tell apart; a 401 or a refused refresh has one.
+    signInsRefused++;
+    notBefore = null; // a sign-in can come through any time: poll at the normal interval
     String why =
-        cause instanceof GraphException g && g.status() == 403
-            ? "Graph refused access ("
-                + error
-                + "): the service '"
-                + spec.service()
-                + "' may need signing in again, or the signed-in account has no rights to this"
-                + " mailbox, calendar, folder or list"
-            : cause instanceof com.modcron.node.NeedsSigningIn
-                ? GraphClients.notSignedIn(spec.service())
-                : "The service '" + spec.service() + "' may need signing in again: " + error;
-    host.alarm(why);
-    if (signInFailuresInARow < MAX_FAILURES_IN_A_ROW) {
+        cause instanceof com.modcron.node.NeedsSigningIn
+            ? GraphClients.notSignedIn(spec.service())
+            : "Graph refused the sign-in of the service '" + spec.service() + "': " + error;
+    if (signInsRefused < GIVE_UP_AFTER) {
+      host.alarm(why);
       host.log()
           .warn(
               why
                   + " (poll "
-                  + signInFailuresInARow
+                  + signInsRefused
                   + " of "
-                  + MAX_FAILURES_IN_A_ROW
-                  + " in a row). Trying again at the next poll.");
+                  + GIVE_UP_AFTER
+                  + " before the trigger stops polling)");
       return;
     }
-    String text =
-        "Failed "
-            + signInFailuresInARow
-            + " polls in a row: "
-            + why
-            + (cause instanceof com.modcron.node.NeedsSigningIn ? "" : ".")
-            + " Polling has stopped; sign in or fix the rights, then reset or deploy the node";
-    host.log().error(text, cause);
-    stop();
-    host.fail(new IllegalStateException(text, cause));
+    // The cause last: the server cuts a long alarm at its end.
+    gaveUpAlarm =
+        "Polling has stopped after "
+            + signInsRefused
+            + " refused sign-ins: sign in on the service '"
+            + spec.service()
+            + "', then reset the node. More tries could lock the account. ("
+            + error
+            + ")";
+    gaveUp = true;
+    host.alarm(gaveUpAlarm);
+    host.log().error(gaveUpAlarm, cause);
   }
 
   /**
-   * Graph cannot be reached: never stops. Tries again after 2, 4, 8 ... seconds, at most {@link
-   * #MAX_OUTAGE_WAIT}, skipping the ticks in between; a warn line per try, one error line when the
-   * outage begins. It does not count towards {@link #MAX_FAILURES_IN_A_ROW}.
+   * No usable answer from Graph: tried again for ever, after 2, 4, 8 ... seconds, skipping the
+   * ticks in between; a warn line per try, one error line when the outage begins. It does not reset
+   * the count of refused sign-ins.
    */
-  private void unreachable(String error, Exception cause, java.time.Instant began) {
-    outageTries++;
+  private void outage(
+      String error, Exception cause, java.time.Instant began, Trouble kind, Duration wait) {
     boolean starting = outageSince == null;
     if (starting) {
       outageSince = began;
     }
     String text =
         host.node().name()
-            + " has not reached Microsoft Graph since "
+            + (kind == Trouble.UNREACHABLE
+                ? " has not reached Microsoft Graph since "
+                : " has had no usable answer from Microsoft Graph since ")
             + HOUR_MINUTE.format(outageSince)
             + " ("
             + error
@@ -607,87 +618,58 @@ final class DeltaPoller {
     if (starting) {
       host.log().error(text, cause);
     }
-    long seconds = 1L << Math.min(outageTries, 20);
-    Duration wait =
-        seconds >= MAX_OUTAGE_WAIT.toSeconds() ? MAX_OUTAGE_WAIT : Duration.ofSeconds(seconds);
-    // Ticks come every interval: a longer wait skips them until about its end.
-    notBefore = wait.compareTo(every) > 0 ? began.plus(wait).minus(every.dividedBy(2)) : null;
+    Duration asked =
+        cause instanceof GraphException g
+            ? g.retryAfter()
+            : cause.getCause() instanceof GraphException c ? c.retryAfter() : null;
+    if (asked != null && asked.compareTo(wait) > 0) {
+      wait = asked.compareTo(MAX_OUTAGE_WAIT) > 0 ? MAX_OUTAGE_WAIT : asked;
+    }
+    waitAfter(began, wait);
     host.log()
         .warn(
-            "Could not reach Microsoft Graph (try "
-                + outageTries
+            (kind == Trouble.UNREACHABLE
+                    ? "Could not reach Microsoft Graph"
+                    : "No usable answer from Microsoft Graph")
+                + " (try "
+                + (unreachableTries + notNowTries)
                 + ", next in about "
                 + Math.max(wait.toSeconds(), every.toSeconds())
                 + " s): "
                 + error);
   }
 
-  /**
-   * Stuck at the saved place. Logged, and tried again at the next poll; but after {@link
-   * #MAX_FAILURES_IN_A_ROW} failures in a row at the same saved place with the same error the
-   * trigger is reported as failed and stops, so it never stays enabled and silent while trying for
-   * ever. A success, another place or another error starts the count again. The count is kept in
-   * memory: a reset or deploy starts from zero.
-   */
-  private void stuck(String error, Exception cause) {
-    String place = place();
-    String kind = sameness(cause, error);
-    if (place.equals(failedAt) && kind.equals(failedWith)) {
-      failuresInARow++;
-    } else {
-      failedAt = place;
-      failedWith = kind;
-      failuresInARow = 1;
-    }
-    if (failuresInARow < MAX_FAILURES_IN_A_ROW) {
-      host.alarm(
-          host.node().name()
-              + " failed "
-              + failuresInARow
-              + (failuresInARow == 1 ? " poll" : " polls")
-              + " in a row at the same place: "
-              + error);
-      host.log().warn(error + ". Trying again at the next poll.");
-      return;
-    }
-    String text =
-        error
-            + ". The same error "
-            + failuresInARow
-            + " polls in a row at the same place in the changes ("
-            + place
-            + "), so the trigger stops; a reset or deploy starts it again";
-    host.log().error(text, cause);
-    stop();
-    host.fail(new IllegalStateException(text, cause));
+  /** Someone must change something. Never stops: it heals by itself once that is put right. */
+  private void operator(String error, java.time.Instant began) {
+    // What to do first: the server cuts a long alarm at its end.
+    host.alarm(
+        "Check that what '"
+            + host.node().name()
+            + "' watches exists and the account of service '"
+            + spec.service()
+            + "' may read it; still trying ("
+            + error
+            + ")");
+    Duration wait = backoff(++operatorTries, MAX_OPERATOR_WAIT);
+    waitAfter(began, wait);
+    host.log()
+        .warn(
+            error
+                + ". Someone must change something; next try in about "
+                + Math.max(wait.toSeconds(), every.toSeconds())
+                + " s.");
   }
 
-  /**
-   * What makes two failures "the same error": for a Graph answer its status and Graph's error code,
-   * not the whole text, whose message may carry a per-request reference (an HTML gateway page, a
-   * request id) and would never repeat exactly. Otherwise the text, which is the plugin's own.
-   */
-  static String sameness(Exception cause, String error) {
-    if (cause instanceof GraphException g) {
-      return g.status() + " " + (g.code() == null ? "" : g.code());
-    }
-    return cause.getClass().getName() + ": " + error;
+  /** 2, 4, 8 ... s, spread by {@link #jitter}; the growth ends early enough to stay under max. */
+  static Duration backoff(int n, Duration max) {
+    long grown = 1000L << Math.min(n, 20);
+    return Duration.ofMillis(
+        (long) (Math.min(grown, max.toMillis() / MOST_JITTER) * jitter.getAsDouble()));
   }
 
-  /** The saved place, or the start path before there is one. */
-  private String place() {
-    try {
-      JsonNode state = host.context(Context.Level.NODE).get(STATE_KEY);
-      if (state != null && spec.source().equals(state.path("source").asString(""))) {
-        String link = text(state.path("link"));
-        if (link != null) {
-          return link;
-        }
-      }
-    } catch (RuntimeException e) {
-      // The context could not be read: count it as the start.
-    }
-    return "first run at " + spec.startPath();
+  /** Ticks come every interval: a longer wait skips them until about its end. */
+  private void waitAfter(java.time.Instant began, Duration wait) {
+    notBefore = wait.compareTo(every) > 0 ? began.plus(wait).minus(every.dividedBy(2)) : null;
   }
 
   /** Items skipped in this poll (id: why), reported on the node's alarm after it. */
@@ -714,7 +696,7 @@ final class DeltaPoller {
    * The id of the account the service is signed in as now: Graph's {@code /me} id (the user's
    * object id, which stays when the address changes). Looked up once per access token, so a poll
    * costs no extra call until the token is renewed or the service is signed in again. A failure
-   * here fails the poll like any other call (unreachable, signing in, stuck); the saved place is
+   * here fails the poll like any other call (see {@link Trouble}); the saved place is
    * then not used.
    */
   private String account(String token) throws GraphException, NodeError {
@@ -722,6 +704,7 @@ final class DeltaPoller {
       // Signed with exactly this token, never another (a 401 is tried once more with the same).
       JsonNode me =
           GraphClients.of(host, spec.service(), false, this::pause, () -> token)
+              .leavingLongWaits()
               .get("/me", Map.of("$select", "id"));
       String id = text(me.path("id"));
       if (id == null || id.isBlank()) {
@@ -787,7 +770,7 @@ final class DeltaPoller {
     if (t == null) {
       throw new NodeError("No poll is under way");
     }
-    return GraphClients.of(host, spec.service(), false, this::pause, t);
+    return GraphClients.of(host, spec.service(), false, this::pause, t).leavingLongWaits();
   }
 
   /** The token of the poll under way, or null between polls. */
@@ -1119,12 +1102,13 @@ final class DeltaPoller {
           if (n > 1) {
             // maxpagesize is a hint (drive delta sizes its own pages): which of these is too large
             // cannot be told, and skipping them all would lose the rest. Stuck: the place stays.
-            throw new NodeError(
+            throw new AnswerTooLarge(
                 Why.of(e)
                     + ", and Graph gave "
                     + n
                     + " items although asked for one at a time, so the one that is too large"
-                    + " cannot be skipped alone");
+                    + " cannot be skipped alone",
+                e);
           }
           // The item goes through the page as usual, marked: judged like any item, a removal
           // sent as one (it is all a removal carries), anything else skipped visibly (emitPage).
