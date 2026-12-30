@@ -206,7 +206,7 @@ final class DeltaPoller {
           + " longer than these waits wins. The trigger does not show Hard failed. When"
           + " Microsoft refuses the sign-in (401), the alarm says so. With an interval below 150"
           + " seconds it tries again after one interval, then less often, and stops polling after 5"
-          + " or more refusals over about 8 minutes with an interval of 10 seconds, and about 21"
+          + " or more refusals over about 8 minutes with an interval of 10 seconds, and about 22"
           + " minutes with 60 seconds, because more tries could lock the account. With a longer"
           + " interval it does not end its polling at all. A service that is not signed in (never, or signed out) counts nothing: the node"
           + " calls nothing at Microsoft, its alarm says to sign in, and it goes on by itself after"

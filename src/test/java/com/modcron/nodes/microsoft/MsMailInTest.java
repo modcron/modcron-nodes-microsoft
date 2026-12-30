@@ -1319,6 +1319,28 @@ class MsMailInTest {
   }
 
   @Test
+  void atSixtySecondsTheLastTryComesAfterTwentyTwoMinutes() {
+    var asked = new java.util.concurrent.atomic.AtomicInteger();
+    savedLinkAnswers(
+        n -> {
+          asked.set(n);
+          return REFUSED_TOKEN;
+        });
+    var h = started(new MsMailIn(), every(60));
+    tick(h); // first run
+    var tried = new java.util.ArrayList<Integer>();
+    for (int t = 0; t <= 1800; t += 60) {
+      int before = asked.get();
+      tick(h);
+      if (asked.get() > before) {
+        tried.add(t);
+      }
+      h.advance(java.time.Duration.ofSeconds(60));
+    }
+    assertThat(tried).containsExactly(0, 60, 480, 900, 1320);
+  }
+
+  @Test
   void aCorrectedSignInIsTriedAtTheNextTickNotAfterTheWait() {
     var refused = new java.util.concurrent.atomic.AtomicBoolean(true);
     savedLinkAnswers(n -> refused.get() ? REFUSED_TOKEN : fine());
