@@ -203,12 +203,12 @@ final class DeltaPoller {
           + " something (403: no rights; 404 or 410: the folder, list or calendar is not there; any"
           + " other refused request; one item too large that cannot be skipped) it tries again at"
           + " most every 5 minutes and goes on by itself once that is put right. A node interval"
-          + " longer than these waits wins. The trigger is never reported as failed. When"
+          + " longer than these waits wins. The trigger does not show Hard failed. When"
           + " Microsoft refuses the sign-in (401), the alarm says so. With an interval below 150"
           + " seconds it tries again after one interval, then less often, and stops polling after 5"
-          + " or more refusals over 16 intervals and 331 seconds (about 8 minutes at 10 seconds,"
-          + " 21 at 60), because more tries could lock the account. With a longer interval it never"
-          + " stops. A service that is not signed in (never, or signed out) counts nothing: the node"
+          + " or more refusals over about 8 minutes with an interval of 10 seconds, and about 21"
+          + " minutes with 60 seconds, because more tries could lock the account. With a longer"
+          + " interval it does not end its polling at all. A service that is not signed in (never, or signed out) counts nothing: the node"
           + " calls nothing at Microsoft, its alarm says to sign in, and it goes on by itself after"
           + " that. Outages in between do not reset the count, a poll that works does. A new access"
           + " token (a new sign-in, or a renewal) is tried at the next tick; once the polling has"
@@ -768,7 +768,7 @@ final class DeltaPoller {
             + spec.service()
             + "'; the trigger tries again every "
             + words(every)
-            + ". ("
+            + ". Sign the service in again in Settings › Services. ("
             + error
             + ")";
     host.alarm(refusalAlarm);
