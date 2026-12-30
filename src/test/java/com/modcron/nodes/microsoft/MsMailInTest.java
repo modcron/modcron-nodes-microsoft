@@ -1171,7 +1171,9 @@ class MsMailInTest {
     tick(h);
     assertThat(graph.seen.size() - before).isEqualTo(2); // once more with a current token
     assertThat(h.alarm)
-        .startsWith("Graph refused the sign-in of the service 'conn': Graph answered 401");
+        .startsWith(
+            "Graph refused the sign-in of the service 'conn'. Sign the service in again in Settings"
+                + " › Services. (Graph answered 401");
     for (int i = 2; i <= 5; i++) {
       later(h);
     }

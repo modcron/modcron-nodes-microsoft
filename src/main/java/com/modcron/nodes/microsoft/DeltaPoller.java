@@ -746,7 +746,13 @@ final class DeltaPoller {
       giveUp(error, cause);
       return;
     }
-    refusalAlarm = "Graph refused the sign-in of the service '" + spec.service() + "': " + error;
+    // What to do first: the server cuts a long alarm at its end.
+    refusalAlarm =
+        "Graph refused the sign-in of the service '"
+            + spec.service()
+            + "'. Sign the service in again in Settings › Services. ("
+            + error
+            + ")";
     host.alarm(refusalAlarm);
     host.log()
         .warn(
