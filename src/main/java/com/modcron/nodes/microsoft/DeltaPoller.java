@@ -597,8 +597,11 @@ final class DeltaPoller {
    */
   private void signedOut() {
     notBefore = null;
+    // no "yet": it may have been signed in until Microsoft refused to renew it
     String why =
-        GraphClients.notSignedIn(spec.service()) + " The trigger goes on by itself after that.";
+        "Microsoft 365 is not signed in: open the service '"
+            + spec.service()
+            + "' in Settings › Services and press Sign in. The trigger goes on by itself after that.";
     host.alarm(why);
     if (saidSignedOut) {
       host.log().debug(why);

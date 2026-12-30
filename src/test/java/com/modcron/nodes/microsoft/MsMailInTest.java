@@ -248,7 +248,7 @@ class MsMailInTest {
     new MsMailIn().start(notSignedIn);
     tick(notSignedIn);
     assertThat(notSignedIn.failures).isEmpty();
-    assertThat(notSignedIn.logLines).anyMatch(l -> l.contains("Microsoft 365 is not signed in yet: open the service 'conn'"));
+    assertThat(notSignedIn.logLines).anyMatch(l -> l.contains("Microsoft 365 is not signed in: open the service 'conn'"));
 
     var forbidden = new FakeGraph();
     forbidden.on(
@@ -1200,7 +1200,7 @@ class MsMailInTest {
       tick(h);
     }
     String why =
-        "Microsoft 365 is not signed in yet: open the service 'conn' in Settings › Services and"
+        "Microsoft 365 is not signed in: open the service 'conn' in Settings › Services and"
             + " press Sign in. The trigger goes on by itself after that.";
     assertThat(graph.seen).hasSize(calls);
     assertThat(h.alarm).isEqualTo(why);
