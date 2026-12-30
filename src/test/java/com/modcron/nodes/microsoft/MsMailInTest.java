@@ -1001,7 +1001,7 @@ class MsMailInTest {
     tick(h);
     Thread.interrupted(); // the tick ran on this thread
     assertThat(h.alarm).isNull();
-    assertThat(h.logLines).noneMatch(l -> l.contains("The server is busy"));
+    assertThat(h.logLines).noneMatch(l -> l.contains("was refused room"));
     assertThat(h.failures).isEmpty();
     assertThat(h.emitted).isEmpty();
     h.backedUp = null;
@@ -1043,9 +1043,10 @@ class MsMailInTest {
     }
     assertThat(ids(h)).containsExactly("a", "b");
     String text =
-        "The server is busy ("
+        "Polling Microsoft Graph was refused room, so it keeps its place and tries again at the"
+            + " next poll ("
             + why
-            + "): the trigger's place stays where it was, and the next poll tries again";
+            + ")";
     assertThat(h.alarm).isEqualTo(text);
     assertThat(h.logLines).filteredOn(l -> l.equals("warn: " + text)).hasSize(6);
     assertThat(h.failures).isEmpty(); // a busy flow never fails the trigger
@@ -1312,6 +1313,12 @@ class MsMailInTest {
     }
     assertThat(h.alarm).isNotNull();
     assertThat(h.alarmsCleared).hasValue(cleared);
+  }
+
+  @Test
+  void theReasonInTheRefusedRoomLineHasNoFullStopBeforeTheBracket() {
+    assertThat(DeltaPoller.busyText(new com.modcron.node.Overloaded("No memory. Add some.")))
+        .endsWith("at the next poll (No memory. Add some)");
   }
 
   @Test

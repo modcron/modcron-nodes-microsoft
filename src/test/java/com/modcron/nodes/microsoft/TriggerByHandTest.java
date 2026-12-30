@@ -115,8 +115,9 @@ class TriggerByHandTest {
     h.backedUp = "the inbox of Output out is closed for want of memory";
     assertThatThrownBy(() -> node.trigger(h, null))
         .isInstanceOf(NodeError.class)
-        .hasMessage("The server is busy: the inbox of Output out is closed for want of memory");
-    assertThat(h.alarm).startsWith("The server is busy (the inbox of Output out");
+        .hasMessage("The server has no room for this now: the inbox of Output out is closed for want of memory");
+    assertThat(h.alarm).startsWith("Polling Microsoft Graph was refused room")
+        .contains("(the inbox of Output out");
     h.backedUp = null;
     node.trigger(h, null);
     assertThat(ids(h)).containsExactly("a", "b");

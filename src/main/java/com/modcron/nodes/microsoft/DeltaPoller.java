@@ -365,7 +365,7 @@ final class DeltaPoller {
       throw new NodeError(text, e);
     } catch (Overloaded e) {
       busy(e);
-      throw new NodeError("The server is busy: " + Why.of(e), e);
+      throw new NodeError("The server has no room for this now: " + Why.of(e), e);
     } finally {
       lock.unlock();
     }
@@ -439,9 +439,10 @@ final class DeltaPoller {
   }
 
   static String busyText(Overloaded e) {
-    return "The server is busy ("
-        + Why.of(e)
-        + "): the trigger's place stays where it was, and the next poll tries again";
+    return "Polling Microsoft Graph was refused room, so it keeps its place and tries again at the"
+        + " next poll ("
+        + Why.of(e).replaceFirst("\\.$", "")
+        + ")";
   }
 
   /**
