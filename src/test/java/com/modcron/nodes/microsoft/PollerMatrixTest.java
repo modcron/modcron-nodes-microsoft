@@ -114,10 +114,12 @@ class PollerMatrixTest {
     /** One item can never be read: skipped visibly (the alarm names it), the next one sent. */
     SKIPPED,
     /**
-     * The sign-in is refused (401, not signed in): the alarm at once, the polling stopped after 5
+     * The sign-in is refused (401): the alarm at once, the polling stopped after 5
      * polls without a crash, and it stays stopped when the sign-in comes back.
      */
     SIGN_IN,
+    /** No sign-in at the server: the alarm, never stopped; after the sign-in the item is sent. */
+    SIGNED_OUT,
     /** Disabled: nothing happens; after enabling, the item is sent. */
     DISABLED
   }
@@ -378,7 +380,7 @@ class PollerMatrixTest {
         new Case(
             MAIL,
             "token fails (signed out)",
-            Expect.SIGN_IN,
+            Expect.SIGNED_OUT,
             null,
             null,
             true,
@@ -528,6 +530,16 @@ class PollerMatrixTest {
         assertThat(a.status()).as(what).isEqualTo(NodeStatus.ENABLED);
         assertThat(o.alarmAfter()).as(what).isTrue();
         assertThat(o.emitted()).as(what).isEmpty();
+      }
+      case SIGNED_OUT -> {
+        assertThat(d.status()).as(what).isEqualTo(NodeStatus.ENABLED);
+        assertThat(d.crashes()).as(what).isZero();
+        assertThat(o.alarmDuring()).as(what).isTrue();
+        assertThat(o.emittedDuring()).as(what).isZero();
+        assertThat(o.lines()).as(what).noneMatch(l -> l.contains("Polling has stopped"));
+        assertThat(a.status()).as(what).isEqualTo(NodeStatus.ENABLED);
+        assertThat(o.alarmAfter()).as(what).isFalse();
+        assertThat(o.emitted()).as(what).containsExactlyElementsOf(o.c().sentAfter());
       }
       case DISABLED -> {
         assertThat(d.status()).as(what).isEqualTo(NodeStatus.DISABLED);

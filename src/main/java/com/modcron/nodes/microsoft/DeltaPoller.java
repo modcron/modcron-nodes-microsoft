@@ -189,8 +189,10 @@ final class DeltaPoller {
           + " other refused request; one item too large that cannot be skipped) it tries again at"
           + " most every 5 minutes and goes on by itself once that is put right. A node interval"
           + " longer than these waits wins. The trigger is never reported as failed. It stops"
-          + " polling only when the sign-in is refused (401, or the service is not signed in) 5"
-          + " times, because more tries could lock the account; the alarm stays. Outages in between"
+          + " polling only when Microsoft refuses the sign-in (401) 5 times, because more tries"
+          + " could lock the account; the alarm stays. A service that is not signed in (never, or"
+          + " signed out) counts nothing: the node calls nothing at Microsoft, its alarm says to"
+          + " sign in, and it goes on by itself after that. Outages in between"
           + " do not reset that count, a poll that works does. Then sign in and reset the node (a"
           + " changed deploy, a server restart or a poll by hand that works also starts it again)."
           + " If the node's context is full and the place cannot be saved, or the flow has no room"
@@ -217,7 +219,12 @@ final class DeltaPoller {
      * The sign-in was refused. Trying again can lock an account, so the polling stops after {@link
      * #GIVE_UP_AFTER} of these.
      */
-    SIGN_IN
+    SIGN_IN,
+    /**
+     * The server has no sign-in for the service, so Microsoft is not asked and only a person can
+     * change that: polled at the normal interval, counted towards nothing.
+     */
+    SIGNED_OUT
   }
 
   private static final java.time.format.DateTimeFormatter HOUR_MINUTE =
@@ -229,6 +236,9 @@ final class DeltaPoller {
 
   /** Given up on the sign-in: ticks do not poll. A poll by hand that works ends it. */
   private boolean gaveUp;
+
+  /** The log has said that the service is not signed in: further polls say it quietly. */
+  private boolean saidSignedOut;
 
   /** The alarm of the give-up, raised again on each tick: a disable ends the alarm. */
   private String gaveUpAlarm;
@@ -479,7 +489,7 @@ final class DeltaPoller {
    */
   static Trouble trouble(Exception e) {
     if (e instanceof com.modcron.node.NeedsSigningIn) {
-      return Trouble.SIGN_IN; // typed by the engine: never signed in, signed out, refresh refused
+      return Trouble.SIGNED_OUT; // typed by the engine: never signed in, signed out, refresh refused
     }
     GraphException g =
         e instanceof GraphException direct
@@ -540,6 +550,7 @@ final class DeltaPoller {
     operatorTries = 0;
     signInsRefused = 0;
     gaveUp = false;
+    saidSignedOut = false;
   }
 
   /**
@@ -561,19 +572,40 @@ final class DeltaPoller {
       // a proxy, which Graph's status cannot be told from: the count then starts again.
       signInsRefused = 0;
     }
-    if (trouble == Trouble.OPERATOR || trouble == Trouble.SIGN_IN) {
+    if (trouble != Trouble.SIGNED_OUT) {
+      saidSignedOut = false;
+    }
+    if (trouble == Trouble.OPERATOR || trouble == Trouble.SIGN_IN || trouble == Trouble.SIGNED_OUT) {
       // It answered, if with an error. Not reached(): ending the alarm here and raising it again
       // would log both and restart its "since" at every try.
       endOutage();
     }
     switch (trouble) {
       case SIGN_IN -> signIn(error, cause);
+      case SIGNED_OUT -> signedOut();
       case UNREACHABLE ->
           outage(error, cause, began, trouble, backoff(++unreachableTries, MAX_UNREACHABLE_WAIT));
       case NOT_NOW ->
           outage(error, cause, began, trouble, backoff(++notNowTries, MAX_OUTAGE_WAIT));
       case OPERATOR -> operator(error, cause, began);
     }
+  }
+
+  /**
+   * The service is not signed in. The alarm says so on every such poll (a disable ends an alarm),
+   * and the first poll after a sign-in goes on from the saved place.
+   */
+  private void signedOut() {
+    notBefore = null;
+    String why =
+        GraphClients.notSignedIn(spec.service()) + " The trigger goes on by itself after that.";
+    host.alarm(why);
+    if (saidSignedOut) {
+      host.log().debug(why);
+    } else {
+      host.log().warn(why);
+    }
+    saidSignedOut = true;
   }
 
   /**
@@ -584,10 +616,7 @@ final class DeltaPoller {
   private void signIn(String error, Exception cause) {
     signInsRefused++;
     notBefore = null; // a sign-in can come through any time: poll at the normal interval
-    String why =
-        cause instanceof com.modcron.node.NeedsSigningIn
-            ? GraphClients.notSignedIn(spec.service())
-            : "Graph refused the sign-in of the service '" + spec.service() + "': " + error;
+    String why = "Graph refused the sign-in of the service '" + spec.service() + "': " + error;
     if (signInsRefused < GIVE_UP_AFTER) {
       host.alarm(why);
       host.log()

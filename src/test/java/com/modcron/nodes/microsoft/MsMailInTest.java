@@ -1187,6 +1187,33 @@ class MsMailInTest {
   }
 
   @Test
+  void afterOneRefusalASignedOutServiceCountsNothingAndGoesOnAfterTheSignIn() {
+    var refused = new java.util.concurrent.atomic.AtomicBoolean();
+    savedLinkAnswers(n -> refused.get() ? REFUSED_TOKEN : fine());
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h); // first run
+    refused.set(true);
+    tick(h); // the one refusal
+    String token = h.secrets.remove("conn"); // and the server signs the service out
+    int calls = graph.seen.size();
+    for (int i = 0; i < DeltaPoller.GIVE_UP_AFTER + 1; i++) {
+      tick(h);
+    }
+    String why =
+        "Microsoft 365 is not signed in yet: open the service 'conn' in Settings › Services and"
+            + " press Sign in. The trigger goes on by itself after that.";
+    assertThat(graph.seen).hasSize(calls);
+    assertThat(h.alarm).isEqualTo(why);
+    assertThat(h.logLines).filteredOn(l -> l.equals("warn: " + why)).hasSize(1);
+    assertThat(h.logLines).noneMatch(l -> l.contains("Polling has stopped"));
+    refused.set(false);
+    h.secrets.put("conn", token); // signed in again
+    tick(h);
+    assertThat(graph.seen.size()).isGreaterThan(calls);
+    assertThat(h.alarm).isNull();
+  }
+
+  @Test
   void aPollByHandThatWorksStartsThePollingAgain() throws Exception {
     var refused = new java.util.concurrent.atomic.AtomicBoolean(true);
     savedLinkAnswers(n -> refused.get() ? REFUSED_TOKEN : fine());
@@ -1485,11 +1512,11 @@ class MsMailInTest {
   }
 
   @Test
-  void theEnginesNeedsSigningInIsASignInFailureByType() {
+  void theEnginesNeedsSigningInIsASignedOutServiceByType() {
     assertThat(
             DeltaPoller.trouble(
                 new com.modcron.node.NeedsSigningIn("conn", "anything, in any words")))
-        .isEqualTo(DeltaPoller.Trouble.SIGN_IN);
+        .isEqualTo(DeltaPoller.Trouble.SIGNED_OUT);
   }
 
   @Test
