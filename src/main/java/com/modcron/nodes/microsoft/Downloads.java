@@ -35,8 +35,12 @@ import tools.jackson.core.JsonToken;
  * (try-with-resources).
  */
 final class Downloads implements AutoCloseable {
-  /** How much of a file of unknown length is read, and counted, at a time. */
-  static final int STEP = 1024 * 1024;
+  /**
+   * How much of a file of unknown length is read, and counted, at a time. Kept well under half a
+   * region of the server's garbage collector (1 MB at a 512 MB heap): a larger array takes whole
+   * regions, about twice what is counted for it.
+   */
+  static final int STEP = 256 * 1024;
 
   private final NodeMemory memory;
   private final boolean simulating;

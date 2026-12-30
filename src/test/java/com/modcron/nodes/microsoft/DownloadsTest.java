@@ -68,6 +68,52 @@ class DownloadsTest {
     }
   }
 
+  /** Larger arrays take up to twice their size on the server's heap. */
+  @Test
+  void aFileOfUnknownLengthIsCountedInPiecesOfAtMost256Kb() throws Exception {
+    var asks = new java.util.ArrayList<Long>();
+    var memory =
+        new NodeMemory() {
+          @Override
+          public com.modcron.node.MemoryLease reserve(long bytes) {
+            asks.add(bytes);
+            return new com.modcron.node.MemoryLease() {
+              @Override
+              public long bytes() {
+                return bytes;
+              }
+
+              @Override
+              public void grow(long more) {
+                asks.add(more);
+              }
+
+              @Override
+              public com.modcron.node.Attachment attachment(String n, String t, byte[] b) {
+                throw new UnsupportedOperationException();
+              }
+
+              @Override
+              public void close() {}
+            };
+          }
+
+          @Override
+          public com.modcron.node.MemoryLease reserve(long bytes, java.time.Duration wait) {
+            return reserve(bytes);
+          }
+        };
+    int size = 2 * 1024 * 1024;
+    try (var downloads = new Downloads(memory, false)) {
+      var file = new java.io.ByteArrayInputStream(new byte[size]);
+      assertThat(downloads.read(file, -1, 50L * 1024 * 1024, java.time.Duration.ZERO)).hasSize(size);
+    }
+    // the one large ask is the joined array
+    assertThat(asks)
+        .filteredOn(ask -> ask > com.modcron.node.MemoryEstimate.bytes(256 * 1024))
+        .containsExactly(com.modcron.node.MemoryEstimate.bytes(size));
+  }
+
   /** Working memory that gives one reservation and refuses every later one or growth. */
   static NodeMemory oneReservation() {
     return new NodeMemory() {
