@@ -500,6 +500,11 @@ final class DeltaPoller {
    */
   private void reached() {
     host.clearAlarm();
+    endOutage();
+  }
+
+  /** The outage, if there was one, is over; the alarm is left as it is. */
+  private void endOutage() {
     if (outageSince != null) {
       long minutes = Duration.between(outageSince, host.now()).toMinutes();
       host.log()
@@ -539,10 +544,14 @@ final class DeltaPoller {
   private void failed(String error, Exception cause, java.time.Instant began) {
     Trouble trouble = trouble(cause);
     if (trouble == Trouble.OPERATOR) {
-      signInsRefused = 0; // the sign-in was taken
+      // The sign-in was taken, or what an operator changes may change it. This includes a 403 from
+      // a proxy, which Graph's status cannot be told from: the count then starts again.
+      signInsRefused = 0;
     }
     if (trouble == Trouble.OPERATOR || trouble == Trouble.SIGN_IN) {
-      reached(); // it answered, if with an error: the outage is over
+      // It answered, if with an error. Not reached(): ending the alarm here and raising it again
+      // would log both and restart its "since" at every try.
+      endOutage();
     }
     switch (trouble) {
       case SIGN_IN -> signIn(error, cause);
@@ -626,6 +635,14 @@ final class DeltaPoller {
       wait = asked.compareTo(MAX_OUTAGE_WAIT) > 0 ? MAX_OUTAGE_WAIT : asked;
     }
     waitAfter(began, wait);
+    if (asked != null) {
+      // A time Graph asked for is not shortened to meet a tick.
+      java.time.Instant until =
+          host.now().plus(asked.compareTo(MAX_OUTAGE_WAIT) > 0 ? MAX_OUTAGE_WAIT : asked);
+      if (notBefore == null || until.isAfter(notBefore)) {
+        notBefore = until;
+      }
+    }
     host.log()
         .warn(
             (kind == Trouble.UNREACHABLE

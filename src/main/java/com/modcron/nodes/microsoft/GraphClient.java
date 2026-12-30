@@ -748,9 +748,7 @@ final class GraphClient {
     }
   }
 
-  /**
-   * How long to wait: what Retry-After says (seconds), else 1, 2, 4 ... seconds; at most a minute.
-   */
+  /** Whether Retry-After asks for longer than one wait of a call may take. */
   private static boolean asksForMore(String retryAfter) {
     Duration asked = retryAfter(retryAfter);
     return asked != null && asked.toSeconds() > MAX_WAIT_SECONDS;
@@ -764,6 +762,9 @@ final class GraphClient {
     return Duration.ofSeconds(Long.parseLong(header.strip()));
   }
 
+  /**
+   * How long to wait: what Retry-After says (seconds), else 1, 2, 4 ... seconds; at most a minute.
+   */
   static long waitMillis(String retryAfter, int attempt) {
     long seconds = 1L << Math.min(attempt - 1, 6);
     if (retryAfter != null && retryAfter.strip().matches("\\d+")) {

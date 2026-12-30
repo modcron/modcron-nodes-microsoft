@@ -1279,6 +1279,39 @@ class MsMailInTest {
     assertThat(graph.seen.size() - before).isGreaterThan(1);
   }
 
+  /** Ticks are a minute apart: the tick at 120 s is nearer to 130 s but is too early. */
+  @Test
+  void aRetryAfterThatFallsBetweenTicksIsNotShortened() {
+    clock = java.time.Clock.fixed(Instant.parse("2026-12-03T01:00:00Z"), java.time.ZoneOffset.UTC);
+    savedLinkAnswers(
+        n -> new Reply(429, "{}".getBytes(), java.util.Map.of("Retry-After", "130")));
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h);
+    tick(h);
+    int calls = graph.seen.size();
+    h.advance(java.time.Duration.ofSeconds(120));
+    tick(h);
+    assertThat(graph.seen).hasSize(calls);
+    h.advance(java.time.Duration.ofSeconds(60));
+    tick(h);
+    assertThat(graph.seen.size()).isGreaterThan(calls);
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @ValueSource(ints = {401, 404})
+  void theAlarmIsNotEndedAndRaisedAgainWhileTheErrorLasts(int status) {
+    savedLinkAnswers(n -> Reply.error(status, "x", "y"));
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h); // first run
+    int cleared = h.alarmsCleared.get();
+    for (int i = 0; i < 4; i++) {
+      tick(h);
+      h.advance(java.time.Duration.ofMinutes(5));
+    }
+    assertThat(h.alarm).isNotNull();
+    assertThat(h.alarmsCleared).hasValue(cleared);
+  }
+
   @Test
   void aSuccessAnswerThatIsNotJsonIsNotNow() {
     savedLinkAnswers(
