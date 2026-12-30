@@ -1145,6 +1145,8 @@ class MsMailInTest {
         .isEqualTo(DeltaPoller.Trouble.NOT_NOW);
     assertThat(DeltaPoller.trouble(new GraphClient.Unreachable("cut off", null)))
         .isEqualTo(DeltaPoller.Trouble.UNREACHABLE);
+    assertThat(DeltaPoller.trouble(new BadSetting("No service is chosen")))
+        .isEqualTo(DeltaPoller.Trouble.OPERATOR);
     assertThat(DeltaPoller.trouble(new AnswerTooLarge("too large", null)))
         .isEqualTo(DeltaPoller.Trouble.OPERATOR);
   }

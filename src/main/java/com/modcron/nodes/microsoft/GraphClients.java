@@ -78,7 +78,7 @@ final class GraphClients {
   /** The service's name as the engine knows it. */
   static String name(String service) throws NodeError {
     if (service == null || service.isBlank()) {
-      throw new NodeError("No service is chosen");
+      throw new BadSetting("No service is chosen");
     }
     return service.strip();
   }

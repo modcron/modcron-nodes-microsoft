@@ -20,14 +20,14 @@ record DriveRef(String type, String owner) {
     }
     String o = in == null ? (owner == null ? "" : owner.strip()) : Support.text(owner, in);
     if (o.isEmpty()) {
-      throw new NodeError("There is no drive owner (user, site, group or drive id)");
+      throw new BadSetting("There is no drive owner (user, site, group or drive id)");
     }
     return switch (t) {
       case "user" -> "/users/" + Support.enc(o) + "/drive";
       case "site" -> "/sites/" + Support.enc(o) + "/drive";
       case "group" -> "/groups/" + Support.enc(o) + "/drive";
       case "drive" -> "/drives/" + Support.enc(o);
-      default -> throw new NodeError("Unknown drive type: " + t);
+      default -> throw new BadSetting("Unknown drive type: " + t);
     };
   }
 

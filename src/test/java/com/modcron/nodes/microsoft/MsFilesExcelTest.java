@@ -604,6 +604,20 @@ class MsFilesExcelTest {
         .doesNotContainKey("delta");
   }
 
+  @Test
+  void filesInWithASettingItCannotUseRaisesTheAlarmAndDoesNotFailItsStart() throws Exception {
+    var c = new MsFilesIn.Config("conn", "site", null, null, false, 60, "from-now", false);
+    var h = new TestHost<>(c);
+    h.secrets.put("conn", "tok");
+    h.recordFailures = true;
+    int before = graph.seen.size();
+    new MsFilesIn().start(h);
+    h.tick.accept(new ScheduledRun(Instant.now(), Instant.now()));
+    assertThat(h.alarm).startsWith("Check that what").contains("no drive owner");
+    assertThat(h.failures).isEmpty();
+    assertThat(graph.seen).hasSize(before);
+  }
+
   // ---- Excel
 
   static MsExcel.Config excel(

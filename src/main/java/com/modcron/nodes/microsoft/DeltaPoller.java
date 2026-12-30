@@ -272,6 +272,18 @@ final class DeltaPoller {
     this.spec = spec;
   }
 
+  /** A setting the node could not use at its start; every poll fails with it. */
+  private BadSetting badSetting;
+
+  /**
+   * The node's settings cannot be used: the polls say so, like any other thing an operator must
+   * change. Not thrown from the node's start, which would report the trigger as failed. Call before
+   * {@link #start}.
+   */
+  void cannotUse(BadSetting why) {
+    badSetting = why;
+  }
+
   /** Runs {@code forget} when the service turns out to be signed in as a different account. */
   void onAccountChange(Runnable forget) {
     onAccountChange = forget;
@@ -483,7 +495,7 @@ final class DeltaPoller {
           ? Trouble.OPERATOR
           : Trouble.NOT_NOW;
     }
-    if (e instanceof AnswerTooLarge) {
+    if (e instanceof AnswerTooLarge || e instanceof BadSetting) {
       return Trouble.OPERATOR;
     }
     // A token the server could not give for a reason that may pass (its refresh did not reach the
@@ -884,6 +896,9 @@ final class DeltaPoller {
   }
 
   private void roundOnce() throws GraphException, NodeError {
+    if (badSetting != null) {
+      throw badSetting;
+    }
     // Before any call that uses the saved place: is it this account's? The token read
     // here, which the account is checked with, signs every call of the poll (RoundToken).
     String service = GraphClients.name(spec.service());

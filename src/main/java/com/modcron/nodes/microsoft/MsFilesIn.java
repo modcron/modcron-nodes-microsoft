@@ -101,8 +101,15 @@ public class MsFilesIn implements TriggerNode<MsFilesIn.Config>, Triggerable<MsF
   @Override
   public void start(TriggerHost<Config> host) throws NodeError {
     Config c = host.config();
-    String base = new DriveRef(c.driveType(), c.driveOwner()).base(null);
-    String path = base + "/root/delta";
+    BadSetting wrong = null;
+    String base = "/me/drive"; // never polled if the settings are wrong
+    try {
+      base = new DriveRef(c.driveType(), c.driveOwner()).base(null);
+    } catch (BadSetting e) {
+      wrong = e;
+    }
+    String drive = base;
+    String path = drive + "/root/delta";
     boolean existing = "emit-existing".equals(c.firstRun());
     String folder = Support.blank(c.folder()) ? "" : c.folder().strip();
     // The filter asks Graph through the poller's client, whose waits the poller's stop ends.
@@ -112,7 +119,7 @@ public class MsFilesIn implements TriggerNode<MsFilesIn.Config>, Triggerable<MsF
             ? null
             : new FolderFilter(
                 () -> self.get().client(),
-                base,
+                drive,
                 folder,
                 host::now,
                 (id, why) -> self.get().skipped(id, why));
@@ -132,6 +139,9 @@ public class MsFilesIn implements TriggerNode<MsFilesIn.Config>, Triggerable<MsF
                 item -> accept(item, inFolder, folders),
                 null));
     self.set(poller);
+    if (wrong != null) {
+      poller.cannotUse(wrong);
+    }
     if (inFolder != null) {
       poller.onAccountChange(inFolder::forget); // the folder's id and parents were the old one's
     }
