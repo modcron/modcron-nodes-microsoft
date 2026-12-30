@@ -418,6 +418,7 @@ final class DeltaPoller {
       busy(e);
       throw new NodeError("The server has no room for this now: " + Why.of(e), e);
     } finally {
+      signedWith = null;
       lock.unlock();
     }
   }
@@ -460,7 +461,10 @@ final class DeltaPoller {
       succeeded(); // clears the alarm
       if (hadGivenUp) {
         host.log()
-            .info("The service '" + spec.service() + "' has a new sign-in: polling again");
+            .info(
+                "The sign-in of the service '"
+                    + spec.service()
+                    + "' is no longer refused: polling again");
       } else if (refusedWithoutEnd) {
         host.log()
             .info("The sign-in of the service '" + spec.service() + "' is no longer refused");
@@ -486,6 +490,7 @@ final class DeltaPoller {
       // A disabled trigger refuses; the place is kept and the poll goes on later.
     } finally {
       polling = null;
+      signedWith = null; // the token is not kept beyond the poll
       lock.unlock();
     }
   }

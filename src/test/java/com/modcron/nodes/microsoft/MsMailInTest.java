@@ -1200,7 +1200,7 @@ class MsMailInTest {
     tick(h); // the one refusal
     String token = h.secrets.remove("conn"); // and the server signs the service out
     int calls = graph.seen.size();
-    for (int i = 0; i < DeltaPoller.GIVE_UP_AFTER + 1; i++) {
+    for (int i = 0; i < 12; i++) {
       tick(h);
     }
     String why =
@@ -1362,6 +1362,118 @@ class MsMailInTest {
         .contains("info: The sign-in of the service 'conn' is no longer refused");
   }
 
+  /** A new token and a tick: a try that does not wait. */
+  static void renewedTick(TestHost<?> h, String token) {
+    h.secrets.put("conn", token);
+    tick(h);
+  }
+
+  @Test
+  void fiveRefusalsBeforeTheSpanIsOverDoNotStopThePolling() {
+    savedLinkAnswers(n -> REFUSED_TOKEN);
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h); // first run
+    tick(h);
+    tick(h);
+    for (int i = 1; i <= 4; i++) {
+      renewedTick(h, "token-" + i);
+    }
+    assertThat(h.logLines).noneMatch(l -> l.contains("Polling has stopped"));
+    later(h);
+    later(h);
+    assertThat(h.alarm).startsWith("Polling has stopped after");
+  }
+
+  @Test
+  void theSpanCountsFromTheFirstRefusalSinceThePollThatWorked() {
+    var refused = new java.util.concurrent.atomic.AtomicBoolean(true);
+    savedLinkAnswers(n -> refused.get() ? REFUSED_TOKEN : fine());
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h); // first run
+    tick(h);
+    tick(h);
+    refused.set(false);
+    renewedTick(h, "token-works");
+    assertThat(h.alarm).isNull();
+    h.advance(java.time.Duration.ofHours(1));
+    refused.set(true);
+    tick(h);
+    tick(h);
+    for (int i = 1; i <= 4; i++) {
+      renewedTick(h, "token-" + i);
+    }
+    assertThat(h.logLines).noneMatch(l -> l.contains("Polling has stopped"));
+  }
+
+  @Test
+  void aStoppedTriggerWithNoTokenForNowMakesNoCallAndBeginsNoOutage() {
+    savedLinkAnswers(n -> REFUSED_TOKEN);
+    var down = new java.util.concurrent.atomic.AtomicBoolean();
+    var h =
+        new TestHost<MsMailIn.Config>(config("from-now", false)) {
+          @Override
+          public String accessToken(String serviceName) throws NodeError {
+            if (down.get()) {
+              throw new NodeError("the provider does not answer");
+            }
+            return super.accessToken(serviceName);
+          }
+        };
+    h.clock = clock;
+    h.secrets.put("conn", "tok");
+    h.recordFailures = true;
+    new MsMailIn().start(h);
+    tick(h); // first run
+    for (int i = 0; i < DeltaPoller.GIVE_UP_AFTER; i++) {
+      later(h);
+    }
+    int calls = graph.seen.size();
+    down.set(true);
+    tick(h);
+    later(h);
+    assertThat(graph.seen).hasSize(calls);
+    assertThat(h.alarm).startsWith("Polling has stopped after");
+    assertThat(h.logLines).noneMatch(l -> l.contains("has not reached Microsoft Graph"));
+  }
+
+  @Test
+  void anOperatorsAnswerToTheOneTryLiftsTheStop() {
+    var answer = new java.util.concurrent.atomic.AtomicReference<>(REFUSED_TOKEN);
+    savedLinkAnswers(n -> answer.get());
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h); // first run
+    for (int i = 0; i < DeltaPoller.GIVE_UP_AFTER; i++) {
+      later(h);
+    }
+    answer.set(Reply.error(404, "x", "y"));
+    renewedTick(h, "another-token");
+    answer.set(REFUSED_TOKEN);
+    later(h);
+    assertThat(h.alarm).startsWith("Graph refused the sign-in");
+  }
+
+  @Test
+  void anOutageAfterARefusalKeepsItsOwnAlarmWhileItWaits() {
+    DeltaPoller.jitter = () -> 1.0;
+    var answer = new java.util.concurrent.atomic.AtomicReference<>(REFUSED_TOKEN);
+    savedLinkAnswers(n -> answer.get());
+    var h = started(new MsMailIn(), every(10));
+    tick(h); // first run
+    tick(h);
+    h.advance(java.time.Duration.ofSeconds(10));
+    tick(h); // the second refusal: a wait between tries begins
+    h.advance(java.time.Duration.ofMinutes(3));
+    answer.set(Reply.error(500, "x", "y"));
+    for (int i = 0; i < 5; i++) {
+      tick(h);
+      h.advance(java.time.Duration.ofMinutes(1));
+    }
+    tick(h); // the sixth failure in a row: the next try is about a minute off
+    h.advance(java.time.Duration.ofSeconds(10));
+    tick(h);
+    assertThat(h.alarm).contains("has had no usable answer from Microsoft Graph since");
+  }
+
   @Test
   void aNewSignInStartsAStoppedTriggerAgainWithoutAReset() {
     var refused = new java.util.concurrent.atomic.AtomicBoolean(true);
@@ -1398,6 +1510,7 @@ class MsMailInTest {
       later(h);
     }
     int before = asked.get();
+    long warned = h.logLines.stream().filter(l -> l.startsWith("warn: ")).count();
     h.secrets.put("conn", "another-token");
     for (int i = 0; i < 4; i++) {
       tick(h);
@@ -1405,12 +1518,13 @@ class MsMailInTest {
     assertThat(asked.get() - before).isEqualTo(2); // one poll: the call and its one repeat
     assertThat(h.alarm).startsWith("Polling has stopped after 5 refused sign-ins");
     assertThat(h.logLines).filteredOn(l -> l.startsWith("error: Polling has stopped")).hasSize(1);
+    assertThat(h.logLines.stream().filter(l -> l.startsWith("warn: ")).count()).isEqualTo(warned);
     refused.set(false);
     h.secrets.put("conn", "a-third-token");
     tick(h);
     assertThat(h.alarm).isNull();
     assertThat(h.logLines)
-        .contains("info: The service 'conn' has a new sign-in: polling again");
+        .contains("info: The sign-in of the service 'conn' is no longer refused: polling again");
   }
 
   @Test
