@@ -97,10 +97,15 @@ final class FilledIn {
     }
   }
 
-  /** How many segments are {@code ..}, between slashes or backslashes. */
+  /**
+   * How many segments are {@code ..}, between slashes or backslashes. A segment's parameter ({@code
+   * ;x}, {@code :x}, also percent-encoded) does not count: a server or proxy may drop it and be left
+   * with the {@code ..}.
+   */
   private static long climbs(CharSequence text) {
     return Pattern.compile("[/\\\\]")
         .splitAsStream(text)
+        .map(segment -> segment.replaceFirst("(?is)(;|:|%3a|%3b).*", ""))
         .filter(segment -> segment.strip().equals(".."))
         .count();
   }

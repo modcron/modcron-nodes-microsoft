@@ -17,6 +17,8 @@ import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Microsoft Files keeps a value from the message under the place the flow's author wrote. */
 class FilledInTest {
@@ -89,6 +91,23 @@ class FilledInTest {
           files("copy", f -> f.destination = "/A/{{payload.v}}"),
           v, "'Destination folder' from payload.v", climbs);
     }
+  }
+
+  /** A server may drop what follows a ';' or ':' in a segment and be left with the '..'. */
+  @ParameterizedTest
+  @ValueSource(strings = {"..;", "..;a=b", "..:x", "..%3Bx", "..%3ax", " .. ;x", "a/..;x", "..;\nx"})
+  void aDotDotWithAParameterIsRefusedInTheNamesThatGoInTheBody(String v) {
+    for (String op : List.of("create-folder", "move", "copy")) {
+      refused(
+          files(op, f -> {
+            f.name = "{{payload.v}}";
+            f.destination = "D1";
+          }),
+          v, "'Name' from payload.v", "'..' segment");
+    }
+    refused(
+        files("move", f -> f.destination = "{{payload.v}}"),
+        v, "'Destination folder' from payload.v", "'..' segment");
   }
 
   @Test
