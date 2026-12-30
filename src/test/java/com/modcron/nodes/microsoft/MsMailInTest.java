@@ -1263,7 +1263,7 @@ class MsMailInTest {
   }
 
   @Test
-  void aServiceSignedOutDuringAnOutageEndsTheOutage() {
+  void aServiceSignedOutDuringAnOutageIsNotSaidToHaveReachedGraph() {
     var answer = new java.util.concurrent.atomic.AtomicReference<>(fine());
     savedLinkAnswers(n -> answer.get());
     var h = started(new MsMailIn(), config("from-now", false));
@@ -1271,11 +1271,16 @@ class MsMailInTest {
     answer.set(Reply.error(500, "x", "y"));
     tick(h);
     h.advance(java.time.Duration.ofMinutes(15));
-    h.secrets.remove("conn");
+    String token = h.secrets.remove("conn");
     tick(h);
     assertThat(h.alarm).isEqualTo(SIGNED_OUT);
+    assertThat(h.logLines).noneMatch(l -> l.contains("reached Microsoft Graph again"));
+    h.secrets.put("conn", token);
+    answer.set(fine());
+    tick(h);
     assertThat(h.logLines)
-        .anyMatch(l -> l.startsWith("info: Test node reached Microsoft Graph again"));
+        .filteredOn(l -> l.startsWith("info: Test node reached Microsoft Graph again"))
+        .hasSize(1);
   }
 
   @Test

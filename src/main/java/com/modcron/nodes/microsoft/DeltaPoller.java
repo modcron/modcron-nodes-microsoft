@@ -575,7 +575,7 @@ final class DeltaPoller {
     if (trouble != Trouble.SIGNED_OUT) {
       saidSignedOut = false;
     }
-    if (trouble == Trouble.OPERATOR || trouble == Trouble.SIGN_IN || trouble == Trouble.SIGNED_OUT) {
+    if (trouble == Trouble.OPERATOR || trouble == Trouble.SIGN_IN) {
       // It answered, if with an error. Not reached(): ending the alarm here and raising it again
       // would log both and restart its "since" at every try.
       endOutage();
@@ -593,7 +593,8 @@ final class DeltaPoller {
 
   /**
    * The service is not signed in. The alarm says so on every such poll (a disable ends an alarm),
-   * and the first poll after a sign-in goes on from the saved place.
+   * and the first poll after a sign-in goes on from the saved place. A running outage is not ended:
+   * Graph was not asked, so the log must not say it was reached.
    */
   private void signedOut() {
     notBefore = null;
