@@ -1322,6 +1322,17 @@ class MsMailInTest {
   }
 
   @Test
+  void noServiceChosenSaysToChangeTheSettings() {
+    var h = new TestHost<>(new MsMailIn.Config(null, "me", "inbox", 60, "from-now", false, null));
+    h.recordFailures = true;
+    new MsMailIn().start(h);
+    tick(h);
+    assertThat(h.alarm)
+        .isEqualTo("Change the settings of 'Test node' and deploy: No service is chosen");
+    assertThat(h.failures).isEmpty();
+  }
+
+  @Test
   void aSuccessAnswerThatIsNotJsonIsNotNow() {
     savedLinkAnswers(
         n ->

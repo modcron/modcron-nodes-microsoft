@@ -572,7 +572,7 @@ final class DeltaPoller {
           outage(error, cause, began, trouble, backoff(++unreachableTries, MAX_UNREACHABLE_WAIT));
       case NOT_NOW ->
           outage(error, cause, began, trouble, backoff(++notNowTries, MAX_OUTAGE_WAIT));
-      case OPERATOR -> operator(error, began);
+      case OPERATOR -> operator(error, cause, began);
     }
   }
 
@@ -670,16 +670,18 @@ final class DeltaPoller {
   }
 
   /** Someone must change something. Never stops: it heals by itself once that is put right. */
-  private void operator(String error, java.time.Instant began) {
+  private void operator(String error, Exception cause, java.time.Instant began) {
     // What to do first: the server cuts a long alarm at its end.
     host.alarm(
-        "Check that what '"
-            + host.node().name()
-            + "' watches exists and the account of service '"
-            + spec.service()
-            + "' may read it; still trying ("
-            + error
-            + ")");
+        cause instanceof BadSetting
+            ? "Change the settings of '" + host.node().name() + "' and deploy: " + error
+            : "Check that what '"
+                + host.node().name()
+                + "' watches exists and the account of service '"
+                + spec.service()
+                + "' may read it; still trying ("
+                + error
+                + ")");
     Duration wait = backoff(++operatorTries, MAX_OPERATOR_WAIT);
     waitAfter(began, wait);
     host.log()

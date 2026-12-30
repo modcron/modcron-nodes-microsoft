@@ -613,7 +613,8 @@ class MsFilesExcelTest {
     int before = graph.seen.size();
     new MsFilesIn().start(h);
     h.tick.accept(new ScheduledRun(Instant.now(), Instant.now()));
-    assertThat(h.alarm).startsWith("Check that what").contains("no drive owner");
+    assertThat(h.alarm)
+        .startsWith("Change the settings of 'Test node' and deploy: There is no drive owner");
     assertThat(h.failures).isEmpty();
     assertThat(graph.seen).hasSize(before);
   }
