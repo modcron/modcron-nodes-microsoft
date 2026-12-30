@@ -193,8 +193,11 @@ final class DeltaPoller {
           + " could lock the account; the alarm stays. A service that is not signed in (never, or"
           + " signed out) counts nothing: the node calls nothing at Microsoft, its alarm says to"
           + " sign in, and it goes on by itself after that. Outages in between"
-          + " do not reset that count, a poll that works does. Then sign in and reset the node (a"
-          + " changed deploy, a server restart or a poll by hand that works also starts it again)."
+          + " do not reset that count, a poll that works does. Once stopped, it goes on by itself"
+          + " after a new sign-in, counting from nothing; a renewed access token counts as new, so"
+          + " a few more tries can follow each renewal. If the sign-in was right all along, reset"
+          + " the node (a changed deploy, a server restart or a poll by hand that works also starts"
+          + " it again)."
           + " If the node's context is full and the place cannot be saved, or the flow has no room"
           + " and the server refuses a message, the alarm says so, the place stays where it was and"
           + " the next poll tries again. Either way nothing is lost.";
@@ -240,6 +243,17 @@ final class DeltaPoller {
   /** The log has said that the service is not signed in: further polls say it quietly. */
   private boolean saidSignedOut;
 
+  /**
+   * A salted hash of the access token that was last refused, to tell a new sign-in from the old
+   * one. Only the hash is kept, here: never in the node context, the log or an alarm.
+   */
+  private byte[] refused;
+
+  private final byte[] salt = new byte[16];
+
+  /** The access token that signed the latest call of this poll, or null. */
+  private volatile String signedWith;
+
   /** The alarm of the give-up, raised again on each tick: a disable ends the alarm. */
   private String gaveUpAlarm;
 
@@ -278,6 +292,7 @@ final class DeltaPoller {
   private volatile Runnable onAccountChange;
 
   DeltaPoller(TriggerHost<?> host, Spec spec) {
+    new java.security.SecureRandom().nextBytes(salt);
     this.host = host;
     this.spec = spec;
   }
@@ -398,8 +413,14 @@ final class DeltaPoller {
     polling = Thread.currentThread();
     try {
       if (gaveUp) {
-        raiseUnlessStale(gaveUpAlarm);
-        return;
+        if (!signedInAnew()) {
+          raiseUnlessStale(gaveUpAlarm);
+          return;
+        }
+        gaveUp = false;
+        signInsRefused = 0;
+        host.log()
+            .info("The service '" + spec.service() + "' has a new sign-in: polling again");
       }
       if (stopped || notBefore != null && began.isBefore(notBefore)) {
         return;
@@ -592,6 +613,29 @@ final class DeltaPoller {
   }
 
   /**
+   * Whether the server now has another access token than the one refused. Asking the server is no
+   * sign-in: nothing is sent to Microsoft Graph. No token at all is not a new one.
+   */
+  private boolean signedInAnew() {
+    try {
+      String token = GraphClients.tokens(host, GraphClients.name(spec.service())).accessToken();
+      return !java.security.MessageDigest.isEqual(hash(token), refused);
+    } catch (NodeError | TriggerDisabled e) {
+      return false; // signed out, or no token for now: the next tick asks again
+    }
+  }
+
+  private byte[] hash(String token) {
+    try {
+      java.security.MessageDigest d = java.security.MessageDigest.getInstance("SHA-256");
+      d.update(salt);
+      return d.digest(token.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    } catch (java.security.NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e); // every Java has SHA-256
+    }
+  }
+
+  /**
    * The service is not signed in. The alarm says so on every such poll (a disable ends an alarm),
    * and the first poll after a sign-in goes on from the saved place. A running outage is not ended:
    * Graph was not asked, so the log must not say it was reached.
@@ -618,6 +662,15 @@ final class DeltaPoller {
    * sign in again each time and end the alarm.
    */
   private void signIn(String error, Exception cause) {
+    String used = signedWith;
+    if (used != null) {
+      // taken before the call was made: a sign-in that came meanwhile still counts as new
+      byte[] now = hash(used);
+      if (refused != null && !java.security.MessageDigest.isEqual(now, refused)) {
+        signInsRefused = 0; // the count belongs to the sign-in, not to the trigger
+      }
+      refused = now;
+    }
     signInsRefused++;
     notBefore = null; // a sign-in can come through any time: poll at the normal interval
     String why = "Graph refused the sign-in of the service '" + spec.service() + "': " + error;
@@ -639,7 +692,7 @@ final class DeltaPoller {
             + signInsRefused
             + " refused sign-ins: sign in on the service '"
             + spec.service()
-            + "', then reset the node. More tries could lock the account. ("
+            + "' again, and the trigger goes on by itself. If the sign-in was right, reset the node. ("
             + error
             + ")";
     gaveUp = true;
@@ -886,6 +939,7 @@ final class DeltaPoller {
             throw new AccountChangedInRound();
           }
           token = current;
+          signedWith = current;
         }
       }
       return token;
@@ -939,6 +993,7 @@ final class DeltaPoller {
     // here, which the account is checked with, signs every call of the poll (RoundToken).
     String service = GraphClients.name(spec.service());
     String token = GraphClients.tokens(host, service).accessToken(); // typed
+    signedWith = token;
     roundAccount = account(token);
     roundToken = new RoundToken(service, token);
     GraphClient g = client();

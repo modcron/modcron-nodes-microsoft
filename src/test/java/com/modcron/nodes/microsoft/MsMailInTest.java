@@ -1173,8 +1173,8 @@ class MsMailInTest {
     }
     assertThat(h.alarm)
         .startsWith(
-            "Polling has stopped after 5 refused sign-ins: sign in on the service 'conn', then"
-                + " reset the node.");
+            "Polling has stopped after 5 refused sign-ins: sign in on the service 'conn' again,"
+                + " and the trigger goes on by itself. If the sign-in was right, reset the node.");
     // what to do is inside what the server shows of an alarm
     assertThat(h.alarm.indexOf("reset the node") + "reset the node".length()).isLessThan(200);
     assertThat(h.failures).isEmpty();
@@ -1281,6 +1281,100 @@ class MsMailInTest {
     assertThat(h.logLines)
         .filteredOn(l -> l.startsWith("info: Test node reached Microsoft Graph again"))
         .hasSize(1);
+  }
+
+  @Test
+  void aNewSignInStartsAStoppedTriggerAgainWithoutAReset() {
+    var refused = new java.util.concurrent.atomic.AtomicBoolean(true);
+    savedLinkAnswers(n -> refused.get() ? REFUSED_TOKEN : fine());
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h); // first run
+    for (int i = 0; i < DeltaPoller.GIVE_UP_AFTER; i++) {
+      tick(h);
+    }
+    int calls = graph.seen.size();
+    for (int i = 0; i < 30; i++) {
+      tick(h);
+    }
+    assertThat(graph.seen).hasSize(calls); // the same sign-in: nothing is sent
+    refused.set(false);
+    h.secrets.put("conn", "another-token");
+    tick(h);
+    assertThat(graph.seen.size()).isGreaterThan(calls);
+    assertThat(h.alarm).isNull();
+  }
+
+  @Test
+  void aNewSignInThatIsRefusedTooGetsFiveTriesOfItsOwn() {
+    var asked = new java.util.concurrent.atomic.AtomicInteger();
+    savedLinkAnswers(
+        n -> {
+          asked.set(n);
+          return REFUSED_TOKEN;
+        });
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h); // first run
+    for (int i = 1; i < DeltaPoller.GIVE_UP_AFTER; i++) {
+      tick(h);
+    }
+    h.secrets.put("conn", "another-token"); // before the trigger gave up: the count starts again
+    for (int i = 1; i < DeltaPoller.GIVE_UP_AFTER; i++) {
+      tick(h);
+    }
+    assertThat(h.logLines).noneMatch(l -> l.contains("Polling has stopped"));
+    tick(h);
+    assertThat(h.alarm).startsWith("Polling has stopped after 5 refused sign-ins");
+    int calls = asked.get();
+    h.secrets.put("conn", "a-third-token");
+    for (int i = 0; i < DeltaPoller.GIVE_UP_AFTER + 3; i++) {
+      tick(h);
+    }
+    assertThat(asked.get() - calls).isEqualTo(2 * DeltaPoller.GIVE_UP_AFTER);
+  }
+
+  @Test
+  void aSignInThatComesDuringTheLastRefusedPollStillCountsAsNew() {
+    var seen = new java.util.concurrent.atomic.AtomicInteger();
+    var host = new java.util.concurrent.atomic.AtomicReference<TestHost<?>>();
+    savedLinkAnswers(
+        n -> {
+          // the second request of the fifth poll: the new sign-in arrives as it is refused
+          if (seen.incrementAndGet() == 2 * DeltaPoller.GIVE_UP_AFTER) {
+            host.get().secrets.put("conn", "another-token");
+          }
+          return REFUSED_TOKEN;
+        });
+    var h = started(new MsMailIn(), config("from-now", false));
+    host.set(h);
+    tick(h); // first run
+    for (int i = 0; i < DeltaPoller.GIVE_UP_AFTER; i++) {
+      tick(h);
+    }
+    assertThat(h.alarm).startsWith("Polling has stopped");
+    int calls = graph.seen.size();
+    tick(h);
+    assertThat(graph.seen.size()).isGreaterThan(calls);
+  }
+
+  @Test
+  void aStoppedTriggerOfASignedOutServiceWaitsAndStartsWithTheSignIn() {
+    var refused = new java.util.concurrent.atomic.AtomicBoolean(true);
+    savedLinkAnswers(n -> refused.get() ? REFUSED_TOKEN : fine());
+    var h = started(new MsMailIn(), config("from-now", false));
+    tick(h); // first run
+    for (int i = 0; i < DeltaPoller.GIVE_UP_AFTER; i++) {
+      tick(h);
+    }
+    h.secrets.remove("conn");
+    int calls = graph.seen.size();
+    tick(h);
+    tick(h);
+    assertThat(graph.seen).hasSize(calls);
+    assertThat(h.alarm).startsWith("Polling has stopped");
+    refused.set(false);
+    h.secrets.put("conn", "another-token");
+    tick(h);
+    assertThat(h.alarm).isNull();
   }
 
   @Test
