@@ -379,7 +379,7 @@ class MsMailInTest {
     assertThat(graph.seen.getFirst().params()).containsEntry("$select", "id,subject");
   }
 
-  // ------------------------------------------------------------ first run: the filter
+  // first run: the filter
 
   /** A clock that the test moves. */
   static final class TestClock extends java.time.Clock {
@@ -787,7 +787,7 @@ class MsMailInTest {
     assertThat(new MsMailIn().validate(config("from-now", false), draft)).isEmpty();
   }
 
-  // ---------------------------------------------------------------- pages over the answer cap
+  // pages over the answer cap
 
   /**
    * A delta that honours {@code Prefer: odata.maxpagesize} on every request, as Graph's message
@@ -949,7 +949,7 @@ class MsMailInTest {
     assertThat(h.logLines).noneMatch(l -> l.contains("Skipped the item"));
   }
 
-  // ------------------------------------------------------- disabled part-way through a page
+  // disabled part-way through a page
 
   @Test
   void aDisablePartWayThroughAPageDoesNotSendItsFirstItemsTwice() {
@@ -1077,7 +1077,7 @@ class MsMailInTest {
                             + "\"}"));
   }
 
-  // ------------------------------------------------------- what only an operator can put right
+  // what only an operator can put right
 
   /** After the quiet first run, the saved link answers what {@code answer} says per call. */
   void savedLinkAnswers(java.util.function.IntFunction<Reply> answer) {
@@ -1156,7 +1156,7 @@ class MsMailInTest {
         .isEqualTo(DeltaPoller.Trouble.OPERATOR);
   }
 
-  // ------------------------------------------------------------------ the refused sign-in
+  // the refused sign-in
 
   static final Reply REFUSED_TOKEN =
       Reply.error(401, "InvalidAuthenticationToken", "Access token has expired.");
@@ -1683,7 +1683,7 @@ class MsMailInTest {
         .isEqualTo(stops);
   }
 
-  // ------------------------------------------------------------------------- the waits
+  // the waits
 
   /** The seconds a long outage of this answer makes the trigger wait, at the longest jitter. */
   String longestWait(Reply answer) {
@@ -1812,7 +1812,7 @@ class MsMailInTest {
     assertThat(h.alarm).contains("no usable answer from Microsoft Graph", "not JSON");
   }
 
-  // ------------------------------------------------- outages and sign-in (poller rule)
+  // outages and sign-in (poller rule)
 
   long count(TestHost<?> h, String prefix) {
     return h.logLines.stream().filter(l -> l.startsWith(prefix)).count();

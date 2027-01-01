@@ -434,7 +434,7 @@ class MsFilesExcelTest {
         .hasSize(2);
   }
 
-  // ------------------------------------------- the watched folder is looked up again
+  // the watched folder is looked up again
 
   /** Files In on /Docs/Inbox, whose id the fake gives from {@code folderId}; ticks by hand. */
   TestHost<MsFilesIn.Config> watching(
@@ -619,7 +619,7 @@ class MsFilesExcelTest {
     assertThat(graph.seen).hasSize(before);
   }
 
-  // ---- Excel
+  // Excel
 
   static MsExcel.Config excel(
       String op, String sheet, String range, String table, String valuesPath, String values) {

@@ -211,7 +211,7 @@ class FilledInTest {
     }
   }
 
-  // ------------------------------------------------ the draft check
+  // the draft check
 
   static List<Problem> validate(MsFiles.Config c, String... outsideTriggers) {
     var plain = TestHost.draft(false, false, java.util.Set.of("conn"));

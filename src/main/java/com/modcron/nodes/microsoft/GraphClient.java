@@ -176,7 +176,7 @@ final class GraphClient {
     this.waitLog = waitLog;
   }
 
-  // ---------------------------------------------------------------- simple calls
+  // simple calls
 
   JsonNode get(String path, Map<String, String> query) throws GraphException, NodeError {
     return call("GET", path, query, null, null);
@@ -219,7 +219,7 @@ final class GraphClient {
     return raw.answer();
   }
 
-  // ---------------------------------------------------------------- paging
+  // paging
 
   /** The items of a collection, following {@code @odata.nextLink}, up to {@code max} items. */
   List<JsonNode> list(String path, Map<String, String> query, int max)
@@ -250,7 +250,7 @@ final class GraphClient {
     return items;
   }
 
-  // ---------------------------------------------------------------- bytes
+  // bytes
 
   /**
    * Downloads content; follows the redirect Graph gives to the storage address without the token.
@@ -292,7 +292,7 @@ final class GraphClient {
     return raw("GET", path, query, null, null, null, MAX_ANSWER_BYTES, false, reader).body();
   }
 
-  // ---------------------------------------------------------------- the one call
+  // the one call
 
   /**
    * One call, with throttling handled. A 3xx answer to a GET is followed once to the address it

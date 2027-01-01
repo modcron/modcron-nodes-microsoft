@@ -272,7 +272,7 @@ class MsGraphTest {
     return h;
   }
 
-  // ------------------------------------------------ the attachment made from a file answer
+  // the attachment made from a file answer
 
   static final byte[] MIME = "Subject: Hi\r\n\r\nText".getBytes(StandardCharsets.UTF_8);
 
@@ -399,7 +399,7 @@ class MsGraphTest {
     assertThat(m.payload().get("attachment").asString()).isEqualTo(name);
   }
 
-  // ------------------------------------------------ templates in the path
+  // templates in the path
 
   static MsGraph.Config pathOnly(String path) {
     return config("GET", path);

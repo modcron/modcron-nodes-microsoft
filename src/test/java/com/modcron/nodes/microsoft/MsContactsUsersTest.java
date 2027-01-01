@@ -180,7 +180,7 @@ class MsContactsUsersTest {
         .hasSize(2); // the empty service is the server's check, said once there
   }
 
-  // ---- Users and groups
+  // Users and groups
 
   static MsUsers.Config users(String op, String search, String filter) {
     return new MsUsers.Config(

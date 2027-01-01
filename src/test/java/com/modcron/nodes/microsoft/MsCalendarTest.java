@@ -276,7 +276,7 @@ class MsCalendarTest {
         .isFalse();
   }
 
-  // ---- Calendar In
+  // Calendar In
 
   static void tick(TestHost<?> h) {
     h.tick.accept(new ScheduledRun(Instant.now(), Instant.now()));

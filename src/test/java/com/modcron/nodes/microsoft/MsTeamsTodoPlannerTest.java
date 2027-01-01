@@ -39,7 +39,7 @@ class MsTeamsTodoPlannerTest {
     return h;
   }
 
-  // ---- Teams
+  // Teams
 
   static MsTeams.Config teams(String op, String team, String channel, String chat, String content) {
     return new MsTeams.Config(
@@ -136,7 +136,7 @@ class MsTeamsTodoPlannerTest {
         .isEmpty();
   }
 
-  // ---- To Do
+  // To Do
 
   static MsTodo.Config todo(String op, java.util.function.Consumer<String[]> set) {
     String[] f = new String[8]; // listId, taskId, listName, title, notes, dueDate, status, extra
@@ -278,7 +278,7 @@ class MsTeamsTodoPlannerTest {
         .hasSize(2);
   }
 
-  // ---- Planner
+  // Planner
 
   static MsPlanner.Config planner(String op, java.util.function.Consumer<String[]> set) {
     String[] f = new String[6]; // groupId, planId, bucketId, taskId, title, dueDate
