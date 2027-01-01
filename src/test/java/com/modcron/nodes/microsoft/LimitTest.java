@@ -7,7 +7,7 @@ import com.modcron.kit.testing.SmallHeap;
 import org.junit.jupiter.api.Test;
 
 /**
- * The limit test: on the smallest server (a 128 MB heap, working memory as a server sizes it),
+ * The limit test: on a small server (a 128 MB heap, working memory as a server sizes it),
  * Microsoft Files' download, which puts the file on the message as an attachment: a file of the 50
  * MB a download may be, alone and two at once, given at once or by a redirect to storage, ends in
  * the file or in words, never an exit; one of 30 MB is delivered whole. And

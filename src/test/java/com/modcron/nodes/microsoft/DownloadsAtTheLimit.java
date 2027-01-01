@@ -26,7 +26,7 @@ import java.util.concurrent.TimeUnit;
 import tools.jackson.databind.JsonNode;
 
 /**
- * A limit test's work, run by {@link LimitTest} in a JVM of its own at 128 MB, the smallest
+ * A limit test's work, run by {@link LimitTest} in a JVM of its own at 128 MB, a small
  * server: Microsoft Files nodes each download a file at once and put it on the message as an
  * attachment, in a real engine with working memory sized as a server sizes it. The stand-in Graph
  * answers the item, then its content: at once ({@code direct}) or, as Graph does, by a redirect to

@@ -198,7 +198,7 @@ class MsGraphTest {
   void theTokenIsNeverSentToAnotherAddress() throws Exception {
     try (var other = new FakeGraph()) {
       other.on("GET", "/users", Reply.ok("{\"value\":[{\"id\":\"stolen\"}]}"));
-      // A next link that points at another host (a hostile or mistaken answer).
+      // A next link that points at another host (a wrong answer).
       graph.on(
           "GET",
           "/users",
@@ -445,7 +445,7 @@ class MsGraphTest {
     try (var other = new FakeGraph()) {
       other.on("GET", ".*", Reply.ok("{\"stolen\":true}"));
       String evilHost = "127.0.0.1:" + other.base().split(":")[2].split("/")[0];
-      // Through the template: the value is the attack.
+      // Through the template: the value itself tries to leave the path.
       for (String v :
           new String[] {
             "@" + evilHost + "/x",
